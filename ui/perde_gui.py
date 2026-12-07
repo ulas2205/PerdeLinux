@@ -1414,6 +1414,10 @@ class PerdeWindow(Gtk.Window):
 
         global_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         global_row.get_style_context().add_class("card")
+        wg_profile_lab = Gtk.Label()
+        wg_profile_lab.set_markup("<b>" + GLib.markup_escape_text(t("wg_profile")) + "</b>")
+        wg_profile_lab.set_xalign(0)
+        global_row.pack_start(wg_profile_lab, False, False, 0)
         self.wg_profile_combo = Gtk.ComboBoxText()
         self.wg_profile_combo.set_size_request(120, -1)
         self.wg_profile_combo.set_tooltip_text(t("wg_profile"))
