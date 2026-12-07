@@ -175,6 +175,8 @@ STRINGS = {
         "i2p_on_priority": "{app}: I2P açık — proxy yalnız Perde ▶ ile başlatılanlarda uygulanır",
         "i2p_off": "{app}: I2P kapalı",
         "block_internet": "İnterneti kapat/aç",
+        "bulk_all_tooltip": "Alttaki tüm uygulamalar için aç/kapat",
+        "bulk_applied": "{channel}: tüm uygulamalar {state} — uygulanıyor…",
         "killswitch": "Kill switch",
         "internet_blocked": "{app}: internet kapatıldı — dış bağlantılar engelli",
         "internet_allowed": "{app}: internet açık",
@@ -261,6 +263,8 @@ STRINGS = {
         "i2p_on_priority": "{app}: I2P on — proxy applies only when launched via Perde ▶",
         "i2p_off": "{app}: I2P off",
         "block_internet": "Block/unblock internet",
+        "bulk_all_tooltip": "Toggle for all apps below",
+        "bulk_applied": "{channel}: all apps {state} — applying…",
         "killswitch": "Kill switch",
         "internet_blocked": "{app}: internet blocked — external connections denied",
         "internet_allowed": "{app}: internet allowed",
@@ -347,6 +351,8 @@ STRINGS = {
         "i2p_on_priority": "{app}: I2P an — Proxy wirkt nur beim Start über Perde ▶",
         "i2p_off": "{app}: I2P aus",
         "block_internet": "Internet sperren/freigeben",
+        "bulk_all_tooltip": "Für alle Apps unten ein/aus",
+        "bulk_applied": "{channel}: alle Apps {state} — wird angewendet…",
         "killswitch": "Kill-Switch",
         "internet_blocked": "{app}: Internet gesperrt — externe Verbindungen blockiert",
         "internet_allowed": "{app}: Internet erlaubt",
@@ -1408,27 +1414,6 @@ class PerdeWindow(Gtk.Window):
 
         global_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         global_row.get_style_context().add_class("card")
-        global_title = Gtk.Label()
-        global_title.set_markup(t("global_title"))
-        global_title.set_xalign(0)
-        global_row.pack_start(global_title, False, False, 0)
-        global_info_btn = Gtk.Button(label="ⓘ")
-        global_info_btn.set_tooltip_text(t("global_desc"))
-        global_info_btn.connect("clicked", self._on_global_info)
-        global_row.pack_start(global_info_btn, False, False, 0)
-        self.global_switch = Gtk.Switch()
-        self.global_switch.set_active(self.routing_mode == "global-tor")
-        self.global_switch.connect("notify::active", self._on_global_switch)
-        global_row.pack_start(self.global_switch, False, False, 0)
-        wg_title = Gtk.Label()
-        wg_title.set_markup(t("global_wg_title"))
-        wg_title.set_xalign(0)
-        wg_title.set_tooltip_text(t("global_wg_desc"))
-        global_row.pack_start(wg_title, False, False, 0)
-        self.global_wg_switch = Gtk.Switch()
-        self.global_wg_switch.set_active(self.routing_mode == "global-wg")
-        self.global_wg_switch.connect("notify::active", self._on_global_wg_switch)
-        global_row.pack_start(self.global_wg_switch, False, False, 0)
         self.wg_profile_combo = Gtk.ComboBoxText()
         self.wg_profile_combo.set_size_request(120, -1)
         self.wg_profile_combo.set_tooltip_text(t("wg_profile"))
@@ -1455,6 +1440,24 @@ class PerdeWindow(Gtk.Window):
         self.port80_switch.connect("notify::active", self._on_port80_switch)
         global_row.pack_start(self.port80_switch, False, False, 0)
         root.pack_start(global_row, False, False, 0)
+
+        # Sütun başlıkları (AFWall tarzı): tıklayınca alttaki tüm uygulamalar
+        # topluca açılır/kapanır. Düğme genişlikleri satırlarla aynı (56).
+        bulk_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        bulk_row.pack_start(Gtk.Label(label=""), True, True, 0)
+        self._bulk_btns = {}
+        for channel, text in (("tor", "TOR"), ("wg", "WG"), ("i2p", "I2P"), ("blocked", "")):
+            if channel == "blocked":
+                bbtn = Gtk.Button()
+                bbtn.set_image(_icon_image("network-wireless"))
+            else:
+                bbtn = Gtk.Button(label=text)
+            bbtn.set_size_request(56, -1)
+            bbtn.set_tooltip_text(t("bulk_all_tooltip"))
+            bbtn.connect("clicked", self._on_bulk_toggle, channel)
+            bulk_row.pack_start(bbtn, False, False, 0)
+            self._bulk_btns[channel] = bbtn
+        root.pack_start(bulk_row, False, False, 0)
 
         self.apps_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         apps_scroll = Gtk.ScrolledWindow()
@@ -1644,6 +1647,7 @@ class PerdeWindow(Gtk.Window):
             self._row_widgets[app["id"]] = {"name": name_lab, "id": id_lab, "app_name": app["name"], "btns": btns}
             self.apps_box.pack_start(row, False, False, 0)
         _save_cap_cache_if_dirty()
+        self._refresh_bulk_states()
         self.apps_box.show_all()
 
     def _refresh_wg_profiles(self, select_name=None):
@@ -1730,17 +1734,6 @@ class PerdeWindow(Gtk.Window):
                 return t("global_wg_done", last=last)
 
             self._bg(job)
-
-    def _on_global_info(self, _btn=None):
-        dlg = Gtk.MessageDialog(
-            transient_for=self,
-            flags=0,
-            message_type=Gtk.MessageType.INFO,
-            buttons=Gtk.ButtonsType.OK,
-            text=t("global_desc"),
-        )
-        dlg.run()
-        dlg.destroy()
 
     def _on_ip_switch(self, switch, _param, fam):
         if getattr(self, "_global_switch_updating", False):
@@ -1834,57 +1827,6 @@ class PerdeWindow(Gtk.Window):
             return out.splitlines()[-1] if out else t("routing_done")
 
         self._bg(job)
-
-    def _apply_routing_mode(self, mode):
-        try:
-            save_routing_mode(mode)
-        except OSError as e:
-            self._global_switch_updating = True
-            try:
-                self.global_switch.set_active(self.routing_mode == "global-tor")
-                self.global_wg_switch.set_active(self.routing_mode == "global-wg")
-            finally:
-                self._global_switch_updating = False
-            self.msg_label.set_text(t("mode_save_error", error=e))
-            return
-        self.routing_mode = mode
-        self._global_switch_updating = True
-        try:
-            self.global_switch.set_active(mode == "global-tor")
-            self.global_wg_switch.set_active(mode == "global-wg")
-        finally:
-            self._global_switch_updating = False
-        if getattr(self, "_row_widgets", None):
-            for _id in list(self._row_widgets):
-                self._style_row(_id)
-        else:
-            self._build_app_rows()
-        if mode == "global-tor":
-            self.msg_label.set_text(t("global_on_msg"))
-            flag, done_key = "--global-tor", "global_on_done"
-        elif mode == "global-wg":
-            self.msg_label.set_text(t("global_wg_on_msg"))
-            flag, done_key = "--global-wg", "global_wg_done"
-        else:
-            self.msg_label.set_text(t("global_off_msg"))
-            flag, done_key = "--per-app", "global_off_done"
-
-        def job():
-            _rc, out = run_perde(["routing", "apply", flag], timeout=300)
-            last = out.splitlines()[-1] if out else t(done_key, last="").rstrip(": ")
-            return t(done_key, last=last)
-
-        self._bg(job)
-
-    def _on_global_switch(self, switch, _param):
-        if getattr(self, "_global_switch_updating", False):
-            return
-        self._apply_routing_mode("global-tor" if switch.get_active() else "per-app")
-
-    def _on_global_wg_switch(self, switch, _param):
-        if getattr(self, "_global_switch_updating", False):
-            return
-        self._apply_routing_mode("global-wg" if switch.get_active() else "per-app")
 
     def _on_countries_dialog(self, _btn=None):
         dlg = Gtk.Dialog(title=t("countries_dialog_title"), transient_for=self, flags=Gtk.DialogFlags.MODAL)
@@ -2035,6 +1977,7 @@ class PerdeWindow(Gtk.Window):
             self.msg_label.set_text(t("save_error", error=e))
             return
         self._style_row(app_id)
+        self._refresh_bulk_states()
         if channel == "tor":
             state = t("on") if cur[channel] else t("off")
             self.msg_label.set_text(t("app_tor_state", app=app_id, state=state))
@@ -2177,6 +2120,52 @@ class PerdeWindow(Gtk.Window):
             out.extend("  " + x[2] for x in uniq)
         return out[:120]
 
+    def _refresh_bulk_states(self):
+        btns = getattr(self, "_bulk_btns", None)
+        if not btns:
+            return
+        widgets = getattr(self, "_row_widgets", {}) or {}
+        global_mode = getattr(self, "routing_mode", "per-app") != "per-app"
+        ids = list(widgets)
+        for channel, btn in btns.items():
+            ctx = btn.get_style_context()
+            ctx.remove_class("toggle-on")
+            ctx.remove_class("blocked-on")
+            if ids and all(bool(self.routing.get(i, {}).get(channel, False)) for i in ids):
+                ctx.add_class("blocked-on" if channel == "blocked" else "toggle-on")
+            btn.set_sensitive(not global_mode)
+
+    def _on_bulk_toggle(self, _btn, channel):
+        widgets = getattr(self, "_row_widgets", {}) or {}
+        ids = list(widgets)
+        if not ids:
+            return
+        # Herhangi biri kapalıysa tümünü aç; hepsi açıksa tümünü kapat.
+        turn_on = any(not bool(self.routing.get(i, {}).get(channel, False)) for i in ids)
+        backup = {i: dict(self.routing.get(i, {})) for i in ids}
+        for app_id in ids:
+            cur = dict(self.routing.get(app_id, {}))
+            if turn_on:
+                # Öncelik: Engel > WG > Tor > I2P; aynı anda yalnız biri.
+                for other in ("tor", "wg", "i2p", "blocked"):
+                    cur[other] = other == channel
+            else:
+                cur[channel] = False
+            self.routing[app_id] = cur
+        try:
+            save_routing(self.routing)
+        except OSError as e:
+            self.routing.update(backup)
+            self.msg_label.set_text(t("save_error", error=e))
+            return
+        for app_id in ids:
+            self._style_row(app_id)
+        self._refresh_bulk_states()
+        names = {"tor": "TOR", "wg": "WG", "i2p": "I2P", "blocked": "Block"}
+        state = t("on") if turn_on else t("off")
+        self.msg_label.set_text(t("bulk_applied", channel=names.get(channel, channel.upper()), state=state))
+        self._run_routing_apply_bg()
+
     def _run_routing_apply_bg(self):
         def job():
             _rc, out = run_perde(["routing", "apply"], timeout=300)
@@ -2234,6 +2223,7 @@ class PerdeWindow(Gtk.Window):
             self.msg_label.set_text(t("save_error", error=e))
             return
         self._style_row(target)
+        self._refresh_bulk_states()
         self.msg_label.set_text(t("internet_blocked", app=target))
         self._run_routing_apply_bg()
 
