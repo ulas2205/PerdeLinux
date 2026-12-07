@@ -1439,12 +1439,10 @@ class PerdeWindow(Gtk.Window):
         self.port80_switch.set_active(bool(self.port80_allowed))
         self.port80_switch.connect("notify::active", self._on_port80_switch)
         global_row.pack_start(self.port80_switch, False, False, 0)
-        root.pack_start(global_row, False, False, 0)
-
-        # Sütun başlıkları (AFWall tarzı): tıklayınca alttaki tüm uygulamalar
-        # topluca açılır/kapanır. Düğme genişlikleri satırlarla aynı (56).
-        bulk_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        bulk_row.pack_start(Gtk.Label(label=""), True, True, 0)
+        # Toplu aç/kapa düğmeleri (AFWall tarzı) Kill switch satırının sağında,
+        # alttaki uygulama düğmeleriyle aynı genişlik/aralıkta hizalı durur.
+        # Tıklanınca alttaki tüm uygulamalar topluca açılır/kapanır.
+        global_row.pack_start(Gtk.Label(label=""), True, True, 0)
         self._bulk_btns = {}
         for channel, text in (("tor", "TOR"), ("wg", "WG"), ("i2p", "I2P"), ("blocked", "")):
             if channel == "blocked":
@@ -1455,9 +1453,9 @@ class PerdeWindow(Gtk.Window):
             bbtn.set_size_request(56, -1)
             bbtn.set_tooltip_text(t("bulk_all_tooltip"))
             bbtn.connect("clicked", self._on_bulk_toggle, channel)
-            bulk_row.pack_start(bbtn, False, False, 0)
+            global_row.pack_start(bbtn, False, False, 0)
             self._bulk_btns[channel] = bbtn
-        root.pack_start(bulk_row, False, False, 0)
+        root.pack_start(global_row, False, False, 0)
 
         self.apps_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         apps_scroll = Gtk.ScrolledWindow()
