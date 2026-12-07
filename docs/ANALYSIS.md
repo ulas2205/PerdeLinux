@@ -1,83 +1,93 @@
-# Android muadili analiz — Perde'ye aktarım haritası
+# Android counterpart analysis — porting map to Perde
 
-Bu belge, Android muadilinin alt menü/bileşen envanterini ve Linux karşılığını özetler.
-Kararlar: **Eklendi** (bu sürümde kodda var), **Faz 2** (tasarım hazır, uygulama bekliyor), **Yok** (Android'a özgü).
+This document summarizes the Android counterpart's submenu/component inventory
+and its Linux equivalents. Verdicts: **Added** (present in this release),
+**Phase 2** (design ready, implementation pending), **N/A** (Android-only).
+Status reflects the initial analysis; see the README for the current state.
 
-## 1. Ana modüller
+## 1. Main modules
 
-| Bileşen | Android'de yaptığı | Perde'de durum |
+| Component | What it does on Android | Status in Perde |
 |---|---|---|
-| Tor | tor binary + torrc, transproxy (9040/9050), pluggable transport'lar | Binary edinildi; torrc üreteci **eklendi** (ülke dışlama, köprü, IPv6, FascistFirewall) |
-| DNSCrypt | dnscrypt-proxy, 5354, sunucu/relay/rule seçimi | Binary edinildi; toml üreteci **eklendi** (ignore_system_dns, DNS64, bootstrap/netprobe, force_tcp, engelli tipler) |
-| I2P (i2pd) | i2pd süreç + HTTP proxy | Binary edinildi; conf üreteci **eklendi** (IPv6, reseed/proxy notları) |
-| WireGuard | GoBackend tünel, profiller, uygulama filtresi, DNS-via-DNSCrypt | Profil ayrıştırıcı **eklendi**; çekirdek uygulama **Faz 2** (wgctrl) |
-| Firewall (uygulama başına) | owner-uid iptables: LAN/WiFi/GSM/roaming/VPN bazında izin + son REJECT | Ayar modeli **eklendi**; uygulama **Faz 2** (cgroup + nft) |
-| Orkestrasyon | Modül durumları, karşılıklı dışlama (tek aktif VPN), restart/kill zincirleri | CLI iskeleti **eklendi**; süreç yaşam döngüsü **Faz 2** |
+| Tor | tor binary + torrc, transparent proxy (9040/9050), pluggable transports | Binary acquired; torrc generator **added** (country exclusion, bridges, IPv6, FascistFirewall) |
+| DNSCrypt | dnscrypt-proxy, 5354, server/relay/rule selection | Binary acquired; TOML generator **added** (ignore_system_dns, DNS64, bootstrap/netprobe, force_tcp, blocked types) |
+| I2P (i2pd) | i2pd process + HTTP proxy | Binary acquired; config generator **added** (IPv6, reseed/proxy notes) |
+| WireGuard | GoBackend tunnel, profiles, app filter, DNS-via-DNSCrypt | Profile parser **added**; kernel application **Phase 2** (wgctrl) |
+| Firewall (per-app) | owner-uid iptables: LAN/WiFi/GSM/roaming/VPN allows + final REJECT | Settings model **added**; application **Phase 2** (cgroup + nft) |
+| Orchestration | Module states, mutual exclusion (single active VPN), restart/kill chains | CLI skeleton **added**; process lifecycle **Phase 2** |
 
-## 2. Ayar envanteri (alt menülerden)
+## 2. Settings inventory
 
 ### Tor
-- Portlar: SOCKS / Trans / DNS / HTTP-tunnel → `settings.Tor` (SocksPort/TransPort/DNSPort) **eklendi**
-- Ülke dışlama: ExcludeNodes / ExitNodes / ExcludeExitNodes / EntryNodes + StrictNodes → **eklendi** (config üreteci yazar)
-- Köprüler: varsayılan (obfs4/webtunnel/snowflake/conjure/dnstt), kendi köprülerim, köprü iste (captcha), köprü ping kontrolü → metin satırları + UseBridges **eklendi**; otomatik köprü isteme **Faz 2+**
-- IPv6: ClientUseIPv6 anahtarı → **eklendi**
-- FascistFirewall (+lock) ve izin verilen portlar → **eklendi**
-- Snowflake: rendezvous, STUN sunucuları, DormantClientTimeout → alanlar + config satırları **eklendi** (binary Faz 2)
-- Giden SOCKS5 proxy (çıkan proxy) → **eklendi**
-- Uygulama/IP bazlı Tor'a alma/kılavuzdan çıkarma listeleri (unlock/clearnet) → Linux'ta cgroup/IP eşlemesi, **Faz 2**
+- Ports: SOCKS / Trans / DNS / HTTP-tunnel → `settings.Tor` (SocksPort/TransPort/DNSPort) **added**
+- Country exclusion: ExcludeNodes / ExitNodes / ExcludeExitNodes / EntryNodes + StrictNodes → **added** (config generator writes them)
+- Bridges: defaults (obfs4/webtunnel/snowflake/conjure/dnstt), custom bridges, bridge request (captcha), bridge ping check → text lines + UseBridges **added**; automatic bridge requesting **Phase 2+**
+- IPv6: ClientUseIPv6 toggle → **added**
+- FascistFirewall (+lock) and allowed ports → **added**
+- Snowflake: rendezvous, STUN servers, DormantClientTimeout → fields + config lines **added** (binary Phase 2)
+- Outbound SOCKS5 proxy → **added**
+- Per-app/IP Tor inclusion/exclusion lists → cgroup/IP mapping on Linux, **Phase 2**
 
 ### DNSCrypt
-- Sunucu seçimi (ping'li liste), relay seçimi → ServerNames alanı **eklendi** (liste yenileme Faz 2)
-- Kurallar: yerel/uzaktan blacklist, whitelist, cloaking, forwarding → modelde kısmi (engelli query tipleri); kural dosyaları **Faz 2**
-- block_ipv6 → ipv6_servers=false **eklendi**
-- ignore_system_dns → **eklendi**
-- force_tcp, fallback_resolvers, bootstrap_resolvers, netprobe_address → **eklendi**
-- dns64 + prefix → **eklendi**
-- Giden proxy (Enable proxy + port) → alan **eklendi**, toml karşılığı Faz 2'de doğrulanacak (yorum satırı üretilir)
-- http3 (QUIC) → dnscrypt-proxy'de doğrudan karşılık yok; alan saklanır, üretimde not düşülür
+- Server selection (pinged list), relay selection → ServerNames field **added** (list refresh Phase 2)
+- Rules: local/remote blacklist, whitelist, cloaking, forwarding → partial in model (blocked query types); rule files **Phase 2**
+- block_ipv6 → ipv6_servers=false **added**
+- ignore_system_dns → **added**
+- force_tcp, fallback_resolvers, bootstrap_resolvers, netprobe_address → **added**
+- dns64 + prefix → **added**
+- Outbound proxy (enable proxy + port) → field **added**, TOML equivalent to verify in Phase 2 (emitted as a comment)
+- http3 (QUIC) → no direct dnscrypt-proxy equivalent; field kept, noted in output
 
 ### WireGuard
-- Profil içe aktarma (.conf / ZIP), seçili profil → profil ayrıştırıcı **eklendi**; ZIP içe aktarma **Faz 2**
-- Uygulama filtresi: Tümü / Yalnızca seçilenler / Hariç → alan **eklendi**, uygulama cgroup ile **Faz 2**
-- DNS'i DNSCrypt üzerinden → alan **eklendi**; nft REDIRECT uygulaması **Faz 2**
-- Profil alanları (Address/DNS/MTU/Endpoint/AllowedIPs/Keepalive) → ayrıştırıcıda **eklendi**
+- Profile import (.conf / ZIP), selected profile → profile parser **added**; ZIP import **Phase 2**
+- App filter: All / Only selected / Excluded → fields **added**, app cgroups **Phase 2**
+- DNS via DNSCrypt → field **added**; nft REDIRECT application **Phase 2**
+- Profile fields (Address/DNS/MTU/Endpoint/AllowedIPs/Keepalive) → **added** in parser
 
 ### I2P
-- IPv6 kullanımı, giden ntcp proxy, abonelikler (reseed/addressbook URL'leri) → alanlar + conf notları **eklendi**
+- IPv6 use, outbound ntcp proxy, subscriptions (reseed/addressbook URLs) → fields + config notes **added**
 
-### Genel / Hızlı ayarlar
-- Kill switch, always-on → Linux karşılığı systemd + nft policy drop (**Faz 2**; üreteçte iskelet var)
-- DNS sızıntı önleme (PreventDnsLeaks): 53→5354 DNAT + bilinen DoH IP'lerine 443 engeli → üreteçte **eklendi** (DRY-RUN)
-- HTTP bloklama, DoT (853) bloklama → ayarda + üreteçte **eklendi**
-- IPv6 bloklama (ip6tables OUTPUT DROP karşılığı) → nft ip6 tablosu üreteçte **eklendi**
-- TTL düzeltme → alan **eklendi** (mangle uygulaması Faz 2)
-- Tümü Tor'dan (all-through-Tor) → alan **eklendi** (transproxy Faz 2)
-- Otomatik başlatma listesi + gecikme → alan **eklendi**
-- Root ile çalıştırma, iptables bekleme → Faz 2 root yardımcısı tasarımı
-- Hotspot/tethering paylaşımı → Faz 2 (forward zinciri)
-- ARP spoof tespiti, fake SNI, remote shell kontrol → **Yok/Faz 3** (ayrı araçlar gerekir; remote shell güvenlik nedeniyle alınmayacak)
+### General / quick settings
+- Kill switch, always-on → systemd + nft policy drop on Linux (**Phase 2**; generator skeleton exists)
+- DNS leak prevention (PreventDnsLeaks): 53→5354 DNAT + known-DoH-IP 443 block → **added** in generator (DRY-RUN)
+- HTTP blocking, DoT (853) blocking → **added** in settings + generator
+- IPv6 blocking (ip6tables OUTPUT DROP equivalent) → nft ip6 table **added** in generator
+- TTL fixing → field **added** (mangle application Phase 2)
+- All-through-Tor → field **added** (transparent proxy Phase 2)
+- Autostart list + delay → field **added**
+- Run as root, iptables wait → Phase 2 root helper design
+- Hotspot/tethering sharing → Phase 2 (forward chain)
+- ARP spoof detection, fake SNI, remote shell control → **N/A / Phase 3** (separate tools needed; remote shell will not be included for security reasons)
 
-## 3. Firewall kuralları: iptables -> nft eşleme
+## 3. Firewall rules: iptables -> nft mapping
 
-Android tarafında kurallar `ModulesIptablesRules` içinde root ile uygulanır. Özeti ve Linux karşılığı:
+On Android the rules are applied as root inside `ModulesIptablesRules`.
+Summary and Linux equivalents:
 
-| Android kuralı | Ne yapar | Linux (nft) karşılığı / Durum |
+| Android rule | What it does | Linux (nft) equivalent / status |
 |---|---|---|
-| TCP (seçili uygulama/IP) REDIRECT -> TransPort (9040); TCP dışı REJECT | Seçili trafiği Tor transparent proxy'e sokar, UDP'yi kapatır | Faz 2: cgroup eşlemeli `redirect to :9040` + `drop` |
-| DNS 53 DNAT -> 127.0.0.1:5354 (udp+tcp) | Tüm DNS'i DNSCrypt'e zorlar | Üreteçte **var** (`perde_dns` tablosu) |
-| .onion / torproject.org sorgusu string-match -> Tor DNSPort | Onion adları Tor çözücüsüne gider | Faz 2 araştırma (payload string eşleme) |
-| 80 (HTTP) DNAT->blackhole + REJECT | HTTP bloklama (hızlı ayar) | Üreteçte drop kuralı **var** (BlockHTTP) |
-| 853 (DoT) DNAT->blackhole + REJECT | DNS-over-TLS sızıntısını kapatır | Üreteçte drop **var** (BlockDoT) |
-| Bilinen DoH IP'leri (8.8.8.8, 1.1.1.1...) !53 DNAT->blackhole + REJECT | DoH ile DNSCrypt'i baypas etmeyi engeller | Üreteçte drop **var** (BlockKnownDoH) |
-| I2P: 10.191.0.1 -> 127.0.0.1:i2pdHttpProxyPort DNAT | I2P HTTP proxy'e yönlendirir | Faz 2 (politika bazlı) |
-| Otomatik adres aralığı (10.192.0.0/10) -> TransPort DNAT | Tor automap adreslerini çevirir | Faz 2 |
-| Kill-switch: zincir sonunda DROP + ip6tables OUTPUT DROP | Tünel dışı sızıntıyı keser | Üreteçte iskelet **var**; süreç muafiyetleri (cgroup) Faz 2 şartı |
-| TTL düzeltme (mangle) | Hop sayısını gizler | Alan **var**, uygulama Faz 2 |
-| Hotspot FORWARD DROP | Paylaşımı engeller | Faz 2 (forward zinciri anahtarı) |
+| TCP (selected app/IP) REDIRECT -> TransPort (9040); non-TCP REJECT | Puts selected traffic into the Tor transparent proxy, closes UDP | Phase 2: cgroup-matched `redirect to :9040` + `drop` |
+| DNS 53 DNAT -> 127.0.0.1:5354 (udp+tcp) | Forces all DNS to DNSCrypt | **Present** in generator (`perde_dns` table) |
+| .onion / torproject.org query string-match -> Tor DNSPort | Onion names go to the Tor resolver | Phase 2 research (payload string matching) |
+| 80 (HTTP) DNAT->blackhole + REJECT | HTTP blocking (quick setting) | Drop rule **present** in generator (BlockHTTP) |
+| 853 (DoT) DNAT->blackhole + REJECT | Closes DNS-over-TLS leaks | Drop **present** (BlockDoT) |
+| Known DoH IPs (8.8.8.8, 1.1.1.1...) !53 DNAT->blackhole + REJECT | Prevents bypassing DNSCrypt via DoH | Drop **present** (BlockKnownDoH) |
+| I2P: 10.191.0.1 -> 127.0.0.1:i2pdHttpProxyPort DNAT | Routes to the I2P HTTP proxy | Phase 2 (policy-based) |
+| Automatic address range (10.192.0.0/10) -> TransPort DNAT | Translates Tor automap addresses | Phase 2 |
+| Kill-switch: final DROP + ip6tables OUTPUT DROP | Cuts leaks outside the tunnel | Skeleton **present** in generator; process exemptions (cgroup) are a Phase 2 requirement |
+| TTL fixing (mangle) | Hides hop count | Field **present**, application Phase 2 |
+| Hotspot FORWARD DROP | Blocks sharing | Phase 2 (forward-chain toggle) |
 
-Önemli ders (canlıda yaşandı): Tor/DNSCrypt kuralları WireGuard modundayken de zincirde kalırsa trafiği ölü transproxy adresinde REJECT eder. Linux'ta mod geçişlerinde nft tablosunun bütünüyle kaldırılması (`nft delete table inet perde`) bu sınıf hatayı engeller — orkestratör bunu yapacak.
+Important lesson (seen live): if Tor/DNSCrypt rules stay in the chain while
+WireGuard mode is active, traffic gets REJECTed at a dead transparent-proxy
+address. On Linux, deleting the whole nft table on mode switches
+(`nft delete table inet perde`) prevents this class of bug — the orchestrator
+does exactly that.
 
-## 4. Faz planı
+## 4. Phase plan
 
-- **Faz 2:** Süreç yaşam döngüsü (tor/dnscrypt/i2pd başlat/gözetle), wgctrl ile profil uygulama, nft uygulama (root yardımcısı + cgroup muafiyetleri), .onion DNS özel durumu, köprü binary edinimi (snowflake/obfs4).
-- **Faz 3:** Grafik arayüz, bildirimler, köprü otomatik isteme, fake-SNI aracı değerlendirmesi.
+- **Phase 2:** Process lifecycle (start/supervise tor/dnscrypt/i2p), profile
+  application via wgctrl, nft application (root helper + cgroup exemptions),
+  .onion DNS special case, bridge binary acquisition (snowflake/obfs4).
+- **Phase 3:** GUI, notifications, automatic bridge requesting, fake-SNI tool
+  evaluation.
