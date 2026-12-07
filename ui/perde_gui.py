@@ -9,6 +9,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 
@@ -177,6 +178,20 @@ STRINGS = {
         "block_internet": "İnterneti kapat/aç",
         "bulk_all_tooltip": "Alttaki tüm uygulamalar için aç/kapat",
         "bulk_applied": "{channel}: tüm uygulamalar {state} — uygulanıyor…",
+        "update_btn": "Güncelle",
+        "update_available": "Yeni sürüm var — Güncelle’ye basın",
+        "update_none": "Güncel sürüm kullanılıyor",
+        "update_check_failed": "Kontrol yapılamadı (ağ?)",
+        "update_no_repo": "Repo yolu bulunamadı (kurulum repodan yapılmalı)",
+        "update_dirty": "Repo kirli — önce değişiklikleri temizleyin",
+        "update_failed": "Güncelleme başarısız: {error}",
+        "update_done": "Güncelleme kuruldu, başlatılıyor…",
+        "update_confirm": "Son değişiklikler repodan çekilip kurulacak ve uygulama yeniden başlayacak. Sürdür?",
+        "update_interval": "Kontrol:",
+        "interval_off": "Kapalı",
+        "interval_daily": "Günlük",
+        "interval_weekly": "Haftalık",
+        "interval_monthly": "Aylık",
         "killswitch": "Kill switch",
         "internet_blocked": "{app}: internet kapatıldı — dış bağlantılar engelli",
         "internet_allowed": "{app}: internet açık",
@@ -265,6 +280,20 @@ STRINGS = {
         "block_internet": "Block/unblock internet",
         "bulk_all_tooltip": "Toggle for all apps below",
         "bulk_applied": "{channel}: all apps {state} — applying…",
+        "update_btn": "Update",
+        "update_available": "Update available — press Update",
+        "update_none": "Up to date",
+        "update_check_failed": "Check failed (network?)",
+        "update_no_repo": "Repo path not found (install must be from the repo)",
+        "update_dirty": "Repo dirty — clean changes first",
+        "update_failed": "Update failed: {error}",
+        "update_done": "Update installed, restarting…",
+        "update_confirm": "Latest changes will be pulled from the repo, installed, and the app restarted. Continue?",
+        "update_interval": "Check:",
+        "interval_off": "Off",
+        "interval_daily": "Daily",
+        "interval_weekly": "Weekly",
+        "interval_monthly": "Monthly",
         "killswitch": "Kill switch",
         "internet_blocked": "{app}: internet blocked — external connections denied",
         "internet_allowed": "{app}: internet allowed",
@@ -353,6 +382,20 @@ STRINGS = {
         "block_internet": "Internet sperren/freigeben",
         "bulk_all_tooltip": "Für alle Apps unten ein/aus",
         "bulk_applied": "{channel}: alle Apps {state} — wird angewendet…",
+        "update_btn": "Aktualisieren",
+        "update_available": "Update verfügbar — Aktualisieren drücken",
+        "update_none": "Aktuell",
+        "update_check_failed": "Prüfung fehlgeschlagen (Netzwerk?)",
+        "update_no_repo": "Repo-Pfad nicht gefunden (Installation aus dem Repo nötig)",
+        "update_dirty": "Repo schmutzig — zuerst Änderungen bereinigen",
+        "update_failed": "Update fehlgeschlagen: {error}",
+        "update_done": "Update installiert, Start neu…",
+        "update_confirm": "Neuste Änderungen werden aus dem Repo geholt, installiert, die App neu gestartet. Fortfahren?",
+        "update_interval": "Prüfung:",
+        "interval_off": "Aus",
+        "interval_daily": "Täglich",
+        "interval_weekly": "Wöchentlich",
+        "interval_monthly": "Monatlich",
         "killswitch": "Kill-Switch",
         "internet_blocked": "{app}: Internet gesperrt — externe Verbindungen blockiert",
         "internet_allowed": "{app}: Internet erlaubt",
@@ -422,6 +465,12 @@ def tor_percent():
 APP_ROUTING_FILE = os.path.expanduser("~/.config/perde/app-routing.json")
 ROUTING_MODE_FILE = os.path.expanduser("~/.config/perde/routing-mode.json")
 SETTINGS_FILE = os.path.expanduser("~/.config/perde/settings.json")
+UPDATE_STATE_FILE = os.path.expanduser("~/.config/perde/update-check.json")
+REPO_PATH_FILE = os.path.expanduser("~/.config/perde/repo-path")
+INSTALLED_COMMIT_USER_FILE = os.path.expanduser("~/.local/state/perde/installed-commit")
+UPDATE_REMOTE_URL = "https://github.com/ulas2205/Perde-Linux.git"
+UPDATE_HELPER = "/usr/local/lib/perde/perde-helper"
+UPDATE_PREFIX = "/usr/local/lib/perde"
 
 # Tor dugumlerinde dislanabilecek ulkeler (ISO 3166-1 alpha-2).
 COUNTRY_CODES = [
@@ -465,6 +514,77 @@ COUNTRY_LABELS = {
     },
 }
 FIVE_EYES = ("us", "gb", "ca", "au", "nz")
+
+
+def load_update_state(path=None):
+    st = {"interval_hours": 168, "last_check_unix": 0, "last_remote_sha": "", "notified_sha": ""}
+    p = path or UPDATE_STATE_FILE
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            for k in st:
+                if k in data:
+                    st[k] = data[k]
+    except Exception:
+        pass
+    return st
+
+
+def save_update_state(st, path=None):
+    p = path or UPDATE_STATE_FILE
+    d = os.path.dirname(p)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False, indent=2, sort_keys=True)
+    os.replace(tmp, p)
+
+
+def load_repo_path():
+    try:
+        with open(REPO_PATH_FILE, encoding="utf-8") as f:
+            txt = f.read().strip()
+    except Exception:
+        return ""
+    if txt and os.path.isdir(os.path.join(txt, ".git")):
+        return txt
+    return ""
+
+
+def load_installed_commit():
+    for p in (INSTALLED_COMMIT_USER_FILE, os.path.join(os.path.dirname(os.path.abspath(__file__)), "COMMIT")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                s = f.read().strip()
+            if len(s) >= 7 and s != "unknown":
+                return s
+        except Exception:
+            continue
+    repo = load_repo_path()
+    git = shutil.which("git")
+    if repo and git:
+        try:
+            out = subprocess.run([git, "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
+            s = (out.stdout or "").strip()
+            if len(s) >= 7:
+                return s
+        except Exception:
+            pass
+    return ""
+
+
+def fetch_remote_head(url=UPDATE_REMOTE_URL):
+    git = shutil.which("git")
+    if not git:
+        return ""
+    try:
+        out = subprocess.run([git, "ls-remote", url, "HEAD"], capture_output=True, text=True, timeout=30)
+        parts = (out.stdout or "").split()
+        return parts[0] if parts and len(parts[0]) >= 7 else ""
+    except Exception:
+        return ""
 
 
 def load_routing(path=None):
@@ -1477,7 +1597,10 @@ class PerdeWindow(Gtk.Window):
         b_coffee.connect("clicked", self._on_coffee)
         b_unlock = Gtk.Button(label=t("unlock_open"))
         b_unlock.connect("clicked", self._on_unlock_dialog)
-        for b in (b_refresh, b_coffee, b_unlock):
+        b_update = Gtk.Button(label=t("update_btn"))
+        b_update.set_tooltip_text(t("update_available"))
+        b_update.connect("clicked", self._on_update)
+        for b in (b_refresh, b_coffee, b_unlock, b_update):
             actions.pack_start(b, False, False, 0)
         root.pack_start(actions, False, False, 0)
 
@@ -1502,6 +1625,20 @@ class PerdeWindow(Gtk.Window):
         blocked_ips_btn.set_tooltip_text(t("blocked_ips_title"))
         blocked_ips_btn.connect("clicked", self._on_blocked_ips_dialog)
         actions.pack_start(blocked_ips_btn, False, False, 0)
+        _iv_lab = Gtk.Label(label=t("update_interval"))
+        _iv_lab.get_style_context().add_class("dim")
+        actions.pack_start(_iv_lab, False, False, 0)
+        self.update_interval_combo = Gtk.ComboBoxText()
+        for _lab in (t("interval_off"), t("interval_daily"), t("interval_weekly"), t("interval_monthly")):
+            self.update_interval_combo.append_text(_lab)
+        _iv = load_update_state().get("interval_hours", 168)
+        try:
+            _iv = float(_iv)
+        except Exception:
+            _iv = 168
+        self.update_interval_combo.set_active({0: 0, 24: 1, 168: 2, 720: 3}.get(_iv, 2))
+        self.update_interval_combo.connect("changed", self._on_update_interval_changed)
+        actions.pack_start(self.update_interval_combo, False, False, 0)
         scroll = Gtk.ScrolledWindow()
         self.log_scroll = scroll
         scroll.set_min_content_height(50)
@@ -1519,6 +1656,7 @@ class PerdeWindow(Gtk.Window):
         self.connect("destroy", Gtk.main_quit)
         self.refresh()
         GLib.timeout_add_seconds(5, self._periodic_refresh)
+        self._check_for_update()
 
     def _on_app_search_changed(self, entry=None):
         self.app_search = entry.get_text().strip().lower() if entry is not None else ""
@@ -2177,6 +2315,138 @@ class PerdeWindow(Gtk.Window):
         state = t("on") if turn_on else t("off")
         self.msg_label.set_text(t("bulk_applied", channel=names.get(channel, channel.upper()), state=state))
         self._run_routing_apply_bg()
+
+    def _on_update_interval_changed(self, combo):
+        idx = combo.get_active()
+        hours = (0, 24, 168, 720)[idx] if 0 <= idx <= 3 else 168
+        st = load_update_state()
+        st["interval_hours"] = hours
+        try:
+            save_update_state(st)
+        except OSError as e:
+            self.msg_label.set_text(t("save_error", error=e))
+
+    def _check_for_update(self, force=False):
+        st = load_update_state()
+        try:
+            interval = float(st.get("interval_hours", 168) or 0)
+        except Exception:
+            interval = 168
+        now = int(time.time())
+        last = int(st.get("last_check_unix", 0) or 0)
+        if not force and (interval <= 0 or now - last < interval * 3600):
+            return
+
+        def job():
+            remote = fetch_remote_head()
+            if not remote:
+                return t("update_check_failed")
+            st2 = load_update_state()
+            st2["last_check_unix"] = int(time.time())
+            st2["last_remote_sha"] = remote
+            try:
+                save_update_state(st2)
+            except Exception:
+                pass
+            installed = load_installed_commit()
+            if installed and remote != installed and not remote.startswith(installed) and not installed.startswith(remote):
+                return t("update_available")
+            return t("update_none")
+
+        self._bg(job)
+
+    def _on_update(self, _btn=None):
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            flags=0,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.OK_CANCEL,
+            text=t("update_confirm"),
+        )
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        self._bg(self._do_update)
+
+    def _restart_self(self):
+        if os.environ.get("PERDE_NO_RESTART"):
+            return False
+        try:
+            subprocess.Popen([sys.executable, os.path.abspath(__file__)], start_new_session=True)
+        except Exception:
+            return False
+        os._exit(0)
+        return False
+
+    def _do_update(self):
+        def fail(e):
+            return t("update_failed", error=str(e)[:160])
+
+        repo = load_repo_path()
+        if not repo:
+            return t("update_no_repo")
+        git = shutil.which("git")
+        if not git:
+            return fail("git yok")
+        helper = UPDATE_HELPER
+        if not os.path.exists(helper):
+            return fail("perde-helper yok: " + helper)
+
+        def run(args, timeout=180, cwd=None):
+            p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+            return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
+
+        def hcp(src, dest):
+            return run(["sudo", "-n", helper, "run", "/usr/bin/cp", "-p", src, dest], timeout=120)
+
+        def hmv(src, dest):
+            return run(["sudo", "-n", helper, "run", "/usr/bin/mv", src, dest], timeout=120)
+
+        try:
+            rc, out = run([git, "-C", repo, "status", "--porcelain"], timeout=30)
+            if rc != 0:
+                return fail(out or "git status")
+            if out.strip():
+                return t("update_dirty")
+            rc, out = run([git, "-C", repo, "pull", "--ff-only"], timeout=180)
+            if rc != 0:
+                return fail(out.splitlines()[-1] if out else "git pull")
+            rc, out = run(["bash", os.path.join(repo, "scripts", "build.sh")], timeout=600, cwd=repo)
+            if rc != 0:
+                return fail(out.splitlines()[-1] if out else "build")
+            for src_rel, dest_new, dest in (
+                ("bin/perde", "/bin/perde.new", "/bin/perde"),
+                ("ui/perde_gui.py", "/perde_gui.py.new", "/perde_gui.py"),
+            ):
+                rc, out = hcp(os.path.join(repo, src_rel), UPDATE_PREFIX + dest_new)
+                if rc != 0:
+                    return fail(out or "cp " + src_rel)
+                rc, out = hmv(UPDATE_PREFIX + dest_new, UPDATE_PREFIX + dest)
+                if rc != 0:
+                    return fail(out or "mv " + dest)
+            lists_src = os.path.join(repo, "third_party", "lists")
+            for lf in sorted(glob.glob(os.path.join(lists_src, "*.txt"))):
+                rc, out = hcp(lf, UPDATE_PREFIX + "/third_party/lists/" + os.path.basename(lf))
+                if rc != 0:
+                    return fail(out or "cp liste")
+            rc, out = hcp(os.path.join(repo, "third_party", "SHA256SUMS"), UPDATE_PREFIX + "/third_party/SHA256SUMS")
+            if rc != 0:
+                return fail(out or "cp SHA256SUMS")
+            rc, head = run([git, "-C", repo, "rev-parse", "HEAD"], timeout=30)
+            if rc == 0 and head.strip():
+                d = os.path.dirname(INSTALLED_COMMIT_USER_FILE)
+                os.makedirs(d, exist_ok=True)
+                with open(INSTALLED_COMMIT_USER_FILE, "w", encoding="utf-8") as f:
+                    f.write(head.strip() + "\n")
+            try:
+                subprocess.run(["systemctl", "--user", "restart", "perde-watch.service"], capture_output=True, timeout=60)
+            except Exception:
+                pass
+            GLib.idle_add(self._restart_self)
+            return t("update_done")
+        except Exception as e:  # noqa: BLE001
+            return fail(e)
 
     def _run_routing_apply_bg(self):
         def job():

@@ -51,7 +51,7 @@ run)
       done
       case "$src" in /*) ;; *) src="$(pwd)/$src";; esac
       case "$dest" in
-        /usr/local/lib/perde/bin/perde|/usr/local/lib/perde/bin/perde.new|/usr/local/lib/perde/perde_gui.py|/usr/local/lib/perde/perde_gui.py.new|/usr/local/lib/perde/third_party/SHA256SUMS|/usr/local/lib/perde/third_party/lists/*|/etc/resolv.conf|/etc/resolv.conf.perde-bak) ;;
+        /usr/local/lib/perde/bin/perde|/usr/local/lib/perde/bin/perde.new|/usr/local/lib/perde/perde_gui.py|/usr/local/lib/perde/perde_gui.py.new|/usr/local/lib/perde/COMMIT|/usr/local/lib/perde/third_party/SHA256SUMS|/usr/local/lib/perde/third_party/lists/*|/etc/resolv.conf|/etc/resolv.conf.perde-bak) ;;
         *) deny "cp dest: $dest";;
       esac
       case "$src" in

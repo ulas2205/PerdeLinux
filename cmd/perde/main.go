@@ -1244,6 +1244,127 @@ func wgAnyUp() bool {
 	return false
 }
 
+const perdeRemoteURL = "https://github.com/ulas2205/Perde-Linux.git"
+
+type updateCheckState struct {
+	IntervalHours float64 `json:"interval_hours"`
+	LastCheckUnix int64   `json:"last_check_unix"`
+	LastRemoteSHA string  `json:"last_remote_sha"`
+	NotifiedSHA   string  `json:"notified_sha"`
+}
+
+func loadUpdateState() updateCheckState {
+	st := updateCheckState{IntervalHours: 168}
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		return st
+	}
+	data, err := os.ReadFile(filepath.Join(cfg, "perde", "update-check.json"))
+	if err == nil {
+		_ = json.Unmarshal(data, &st)
+	}
+	return st
+}
+
+func saveUpdateState(st updateCheckState) {
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		return
+	}
+	p := filepath.Join(cfg, "perde", "update-check.json")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if os.WriteFile(tmp, data, 0o600) == nil {
+		_ = os.Rename(tmp, p)
+	}
+}
+
+func installedCommitSHA() string {
+	read := func(p string) string {
+		data, err := os.ReadFile(p)
+		if err == nil {
+			s := strings.TrimSpace(string(data))
+			if len(s) >= 7 && s != "unknown" {
+				return s
+			}
+		}
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if s := read(filepath.Join(home, ".local", "state", "perde", "installed-commit")); s != "" {
+			return s
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		if s := read(filepath.Join(filepath.Dir(exe), "..", "COMMIT")); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func fetchRemoteHEAD() (string, error) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, gitBin, "ls-remote", perdeRemoteURL, "HEAD").Output()
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 0 || len(fields[0]) < 7 {
+		return "", fmt.Errorf("gecersiz ls-remote ciktisi")
+	}
+	return fields[0], nil
+}
+
+// maybeNotifyUpdate, periyodik olarak repo HEAD'ini kontrol eder; kurulu
+// damgadan farkliysa bir kez masaustu bildirimi atar.
+func maybeNotifyUpdate(lastAttempt *time.Time) {
+	st := loadUpdateState()
+	if st.IntervalHours <= 0 {
+		return
+	}
+	now := time.Now()
+	interval := time.Duration(st.IntervalHours * 3600) * time.Second
+	if st.LastCheckUnix > 0 && now.Sub(time.Unix(st.LastCheckUnix, 0)) < interval {
+		return
+	}
+	if !lastAttempt.IsZero() && now.Sub(*lastAttempt) < time.Hour {
+		return
+	}
+	*lastAttempt = now
+	remote, err := fetchRemoteHEAD()
+	if err != nil {
+		return
+	}
+	st.LastCheckUnix = now.Unix()
+	st.LastRemoteSHA = remote
+	installed := installedCommitSHA()
+	same := installed == "" || remote == installed || strings.HasPrefix(remote, installed) || strings.HasPrefix(installed, remote)
+	if same || st.NotifiedSHA == remote {
+		saveUpdateState(st)
+		return
+	}
+	short := remote
+	if len(short) > 7 {
+		short = short[:7]
+	}
+	notifyUser("Perde", fmt.Sprintf(i18n.T("update_available"), short))
+	fmt.Printf("update check: yeni surum %s\n", short)
+	st.NotifiedSHA = remote
+	saveUpdateState(st)
+}
+
 func cmdWatch(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -1251,6 +1372,7 @@ func cmdWatch(args []string) int {
 	lastTry := map[string]time.Time{}
 	prevDown := map[string]bool{}
 	wgUpCache := false
+	lastUpdateAttempt := time.Time{}
 	iter := 0
 	for {
 		select {
@@ -1268,6 +1390,9 @@ func cmdWatch(args []string) int {
 		modeNow := loadRoutingMode()
 		if iter%30 == 1 {
 			ensureOpenCodeExempt()
+		}
+		if iter%30 == 0 {
+			maybeNotifyUpdate(&lastUpdateAttempt)
 		}
 		torUp := portOpenLocal("127.0.0.1:9050")
 		i2pUp := portOpenLocal("127.0.0.1:4444")

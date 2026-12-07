@@ -23,6 +23,13 @@ sudo chmod 0440 /etc/sudoers.d/perde-helper
 sudo ln -sf "$PREFIX/bin/perde" /usr/local/bin/perde
 sudo ln -sf "$PREFIX/perde_gui.py" /usr/local/bin/perde-gui
 
+# Installed-commit stamp + repo path (for GUI updater / update checks)
+COMMIT_HASH="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+printf '%s\n' "$COMMIT_HASH" | sudo tee "$PREFIX/COMMIT" >/dev/null
+mkdir -p "$HOME/.config/perde" "$HOME/.local/state/perde"
+printf '%s\n' "$ROOT" >"$HOME/.config/perde/repo-path"
+printf '%s\n' "$COMMIT_HASH" >"$HOME/.local/state/perde/installed-commit"
+
 # Automatic capability scan at install time: fills ~/.config/perde/capability-cache.json
 python3 - <<'PY'
 import importlib.util
