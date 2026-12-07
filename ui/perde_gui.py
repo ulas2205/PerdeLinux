@@ -2404,7 +2404,7 @@ class PerdeWindow(Gtk.Window):
             return run(["sudo", "-n", helper, "run", "/usr/bin/mv", src, dest], timeout=120)
 
         try:
-            rc, out = run([git, "-C", repo, "status", "--porcelain"], timeout=30)
+            rc, out = run([git, "-C", repo, "status", "--porcelain", "--untracked-files=no"], timeout=30)
             if rc != 0:
                 return fail(out or "git status")
             if out.strip():
