@@ -1,0 +1,11 @@
+bin/
+third_party/bin/*
+!third_party/bin/.gitkeep
+third_party/tor/
+third_party/lib/
+*.log
+configs/profiles/
+
+generated/
+*.wgconf
+*.key
