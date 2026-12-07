@@ -9,3 +9,4 @@ configs/profiles/
 generated/
 *.wgconf
 *.key
+__pycache__/

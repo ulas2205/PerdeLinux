@@ -2407,7 +2407,8 @@ class PerdeWindow(Gtk.Window):
             rc, out = run([git, "-C", repo, "status", "--porcelain", "--untracked-files=no"], timeout=30)
             if rc != 0:
                 return fail(out or "git status")
-            if out.strip():
+            dirty = [ln for ln in out.splitlines() if "__pycache__" not in ln]
+            if dirty:
                 return t("update_dirty")
             rc, out = run([git, "-C", repo, "pull", "--ff-only"], timeout=180)
             if rc != 0:
