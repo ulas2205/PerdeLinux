@@ -1578,12 +1578,18 @@ class PerdeWindow(Gtk.Window):
         for child in list(self.apps_box.get_children()):
             self.apps_box.remove(child)
         self._row_widgets = {}
+        visible = []
+        _q = getattr(self, "app_search", "")
         for app in list_applications():
             if not _is_internet_app(app) and not any(self.routing.get(app["id"], {}).values()):
                 continue
-            _q = getattr(self, "app_search", "")
             if _q and _q not in app["name"].lower() and _q not in app["id"].lower():
                 continue
+            visible.append(app)
+        # Yasaklanan uygulamalar listenin en üstünde (kararlı sıralama:
+        # grup içi mevcut sıra korunur).
+        visible.sort(key=lambda a: 0 if self.routing.get(a["id"], {}).get("blocked", False) else 1)
+        for app in visible:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             row.get_style_context().add_class("approw")
 
@@ -1976,8 +1982,12 @@ class PerdeWindow(Gtk.Window):
         except OSError as e:
             self.msg_label.set_text(t("save_error", error=e))
             return
-        self._style_row(app_id)
-        self._refresh_bulk_states()
+        if channel == "blocked":
+            # Yasaklanan/serbest bırakılan uygulama doğru sıraya taşınsın.
+            self._build_app_rows()
+        else:
+            self._style_row(app_id)
+            self._refresh_bulk_states()
         if channel == "tor":
             state = t("on") if cur[channel] else t("off")
             self.msg_label.set_text(t("app_tor_state", app=app_id, state=state))
@@ -2222,8 +2232,7 @@ class PerdeWindow(Gtk.Window):
         except OSError as e:
             self.msg_label.set_text(t("save_error", error=e))
             return
-        self._style_row(target)
-        self._refresh_bulk_states()
+        self._build_app_rows()
         self.msg_label.set_text(t("internet_blocked", app=target))
         self._run_routing_apply_bg()
 
