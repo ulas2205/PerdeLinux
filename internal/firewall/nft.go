@@ -91,13 +91,13 @@ func build(s settings.FirewallSettings, tor settings.TorSettings, uid int, apps 
 			if s.KillSwitchWG {
 				for _, a := range wgApps {
 					fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" meta l4proto tcp dnat ip to 127.0.0.1:4449\n", a.Level, a.Path)
-					fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" ip6 nexthdr tcp drop\n", a.Level, a.Path)
+					fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" ip6 nexthdr tcp dnat ip6 to ::1:4449\n", a.Level, a.Path)
 				}
 			}
 			if s.KillSwitchI2P {
 				for _, a := range i2pApps {
 					fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" meta l4proto tcp dnat ip to 127.0.0.1:4450\n", a.Level, a.Path)
-					fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" ip6 nexthdr tcp drop\n", a.Level, a.Path)
+					fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" ip6 nexthdr tcp dnat ip6 to ::1:4450\n", a.Level, a.Path)
 					fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" meta l4proto udp drop\n", a.Level, a.Path)
 				}
 			}
@@ -212,6 +212,12 @@ func build(s settings.FirewallSettings, tor settings.TorSettings, uid int, apps 
 			if p, lvl, ok := findScopePath(uid, unit); ok {
 				fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" accept\n", lvl, p)
 			}
+		}
+		for _, a := range wgApps {
+			fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" accept\n", a.Level, a.Path)
+		}
+		for _, a := range i2pApps {
+			fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" accept\n", a.Level, a.Path)
 		}
 		if mode == modeGlobalWG && wgIface != "" {
 			fmt.Fprintf(&b, "    oifname \"%s\" accept\n", wgIface)

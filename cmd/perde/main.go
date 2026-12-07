@@ -1526,6 +1526,9 @@ func relayPidPath(mode string) string {
 }
 
 func ensureRelay(mode, iface string) error {
+	if exec.Command("systemctl", "--user", "is-active", "--quiet", "perde-relay-"+mode+".scope").Run() == nil {
+		return nil
+	}
 	pidPath := relayPidPath(mode)
 	if data, err := os.ReadFile(pidPath); err == nil {
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 0 {
@@ -1580,15 +1583,13 @@ func ensureRelay(mode, iface string) error {
 }
 
 func stopRelay(mode string) {
+	_ = exec.Command("systemctl", "--user", "stop", "perde-relay-"+mode+".scope").Run()
 	data, err := os.ReadFile(relayPidPath(mode))
-	if err != nil {
-		return
+	if err == nil {
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 0 {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		return
-	}
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	_ = os.Remove(relayPidPath(mode))
 }
 
@@ -2004,7 +2005,10 @@ func cmdRouting(args []string) int {
 	if normalized {
 		if cfgDir, err := os.UserConfigDir(); err == nil {
 			if data, err := json.MarshalIndent(routing, "", "  "); err == nil {
-				_ = os.WriteFile(filepath.Join(cfgDir, "perde", "app-routing.json"), data, 0o600)
+				rpath := filepath.Join(cfgDir, "perde", "app-routing.json")
+				if os.WriteFile(rpath+".tmp", data, 0o600) == nil {
+					_ = os.Rename(rpath+".tmp", rpath)
+				}
 				fmt.Println("Not: WG+Tor birlikte isaretli uygulamalar WG oncelikli normalize edildi")
 			}
 		}
