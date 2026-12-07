@@ -729,6 +729,41 @@ def save_log_group(name, path=None):
     os.replace(tmp, p)
 
 
+def load_port80_allowed(path=None):
+    p = path or SETTINGS_FILE
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+        fw = data.get("firewall", {}) if isinstance(data, dict) else {}
+        if isinstance(fw, dict) and isinstance(fw.get("block_http"), bool):
+            return not fw["block_http"]
+    except Exception:
+        pass
+    return True
+
+
+def save_port80_allowed(on, path=None):
+    p = path or SETTINGS_FILE
+    data = {}
+    try:
+        with open(p, encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        pass
+    fw = data.get("firewall") if isinstance(data.get("firewall"), dict) else {}
+    fw["block_http"] = not bool(on)
+    data["firewall"] = fw
+    d = os.path.dirname(p)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+    os.replace(tmp, p)
+
+
 def load_blocked_ips(path=None):
     p = path or SETTINGS_FILE
     try:
@@ -986,6 +1021,144 @@ def save_wg_selected_profile(name, path=None):
 _APPS_CACHE = None
 
 
+_INTERNET_CATS = {
+    "network", "webbrowser", "browser", "chat", "email", "filetransfer",
+    "remoteaccess", "p2p", "instantmessaging", "irc", "news", "feed",
+    "social", "telephony", "videoconference", "webrtc",
+}
+_INTERNET_PATTERNS = [
+    "brave", "firefox", "chrom", "telegram", "whatsapp", "discord", "signal",
+    "slack", "teams", "zoom", "thunderbird", "evolution", "steam", "spotify",
+    "youtube", "netflix", "twitch", "qbittorrent", "transmission", "deluge",
+    "filezilla", "putty", "winscp", "cyberduck", "postman", "insomnia",
+    "vscode", "jetbrains", "android studio", "element", "skype",
+    "opera", "vivaldi", "edge", "proton", "mullvad", "nordvpn", "surfshark",
+    "expressvpn", "nextcloud", "syncthing", "localsend", "kdeconnect",
+    "teamspeak", "mumble", "obsidian", "notion", "torbrowser", "i2pd",
+    "vlc", "mpv", "smplayer", "totem", "kodi", "plex", "jellyfin",
+]
+
+
+_NET_LIBS = [
+    "libcurl", "libssl", "libgnutls", "libsoup", "libssh2", "libssh.so",
+    "libnss3", "libevent_openssl", "libuv.so", "libgit2", "qt6network",
+    "qt5network", "libnghttp2", "libnghttp3", "libquiche",
+]
+_CAP_CACHE = None
+_CAP_DIRTY = False
+
+
+def _cap_cache_path():
+    return os.path.join(os.path.dirname(SETTINGS_FILE), "capability-cache.json")
+
+
+def _load_cap_cache():
+    global _CAP_CACHE
+    if _CAP_CACHE is None:
+        _CAP_CACHE = {}
+        try:
+            with open(_cap_cache_path(), encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                _CAP_CACHE = data
+        except Exception:
+            pass
+    return _CAP_CACHE
+
+
+def _save_cap_cache_if_dirty():
+    global _CAP_DIRTY
+    if _CAP_DIRTY:
+        try:
+            path = _cap_cache_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(_CAP_CACHE or {}, f, ensure_ascii=False, indent=2, sort_keys=True)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+        _CAP_DIRTY = False
+
+
+def _app_binary(app):
+    try:
+        toks = shlex.split(app.get("exec", "") or "")
+    except Exception:
+        return ""
+    toks = [t for t in toks if not t.startswith("%")]
+    while toks and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]):
+        toks.pop(0)
+    if not toks:
+        return ""
+    wrappers = {"env", "nice", "ionice", "x-terminal-emulator", "systemd-run", "flatpak"}
+    while toks and os.path.basename(toks[0]).lower() in wrappers:
+        head = os.path.basename(toks[0]).lower()
+        toks.pop(0)
+        if head == "flatpak":
+            return "flatpak"
+        while toks and toks[0].startswith("-"):
+            flag = toks.pop(0)
+            if flag in ("-e", "--appimage-extract"):
+                pass
+            if flag == "-e":
+                break
+        while toks and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]):
+            toks.pop(0)
+    if not toks:
+        return ""
+    tok = toks[0]
+    if "/" in tok:
+        return tok
+    return shutil.which(tok) or tok
+
+
+def _binary_can_connect(path):
+    global _CAP_DIRTY
+    if path == "flatpak":
+        return True
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    cache = _load_cap_cache()
+    key = os.path.realpath(path)
+    hit = cache.get(key)
+    if isinstance(hit, list) and len(hit) == 3 and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return bool(hit[2])
+    capable = True
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+        if head.startswith(b"#!"):
+            capable = True
+        else:
+            out = subprocess.run(["ldd", path], capture_output=True, text=True, timeout=5).stdout.lower()
+            if "not a dynamic executable" in out or "statically linked" in out:
+                capable = False
+            else:
+                capable = any(lib in out for lib in _NET_LIBS)
+    except Exception:
+        capable = True
+    cache[key] = [st.st_mtime_ns, st.st_size, capable]
+    _CAP_DIRTY = True
+    return capable
+
+
+def _is_internet_app(app):
+    """Sistemde baglanti kurabilen uygulama mi? (anlik baglanti degil, yeti)"""
+    cats = {c.strip().lower() for c in (app.get("categories") or "").split(";") if c.strip()}
+    if cats & _INTERNET_CATS or "filemanager" in cats:
+        return True
+    text = (app.get("id", "") + " " + app.get("name", "") + " " + app.get("exec", "")).lower()
+    if any(p in text for p in _INTERNET_PATTERNS):
+        return True
+    path = _app_binary(app)
+    if not path:
+        return False
+    return _binary_can_connect(path)
+
+
 def list_applications():
     global _APPS_CACHE
     if _APPS_CACHE is not None:
@@ -1028,7 +1201,7 @@ def list_applications():
                     current_name = v
                 elif k.startswith("Name["):
                     localized[k] = v
-                elif k in ("Exec", "Icon", "Type", "NoDisplay", "Hidden"):
+                elif k in ("Exec", "Icon", "Type", "NoDisplay", "Hidden", "Categories"):
                     fields[k] = v
             if fields.get("Type", "Application") != "Application":
                 continue
@@ -1036,7 +1209,7 @@ def list_applications():
                 continue
             display = localized.get("Name[tr]", "") or localized.get("Name[en]", "") or current_name or app_id
             seen.add(app_id)
-            apps.append({"id": app_id, "name": display, "icon": fields.get("Icon", ""), "exec": fields.get("Exec", "")})
+            apps.append({"id": app_id, "name": display, "icon": fields.get("Icon", ""), "exec": fields.get("Exec", ""), "categories": fields.get("Categories", "")})
     apps.sort(key=lambda a: a["name"].lower())
     _APPS_CACHE = [dict(a) for a in apps]
     return apps
@@ -1071,6 +1244,7 @@ class PerdeWindow(Gtk.Window):
         self.killswitches = load_killswitches()
         self.ip_switches = load_ip_switches()
         self.ip_switch_widgets = {}
+        self.port80_allowed = load_port80_allowed()
         self.app_search = ""
         self._global_switch_updating = False
         self.tor_excluded_countries = load_tor_exclude_countries()
@@ -1251,7 +1425,7 @@ class PerdeWindow(Gtk.Window):
         self.global_wg_switch.set_active(self.routing_mode == "global-wg")
         self.global_wg_switch.connect("notify::active", self._on_global_wg_switch)
         global_row.pack_start(self.global_wg_switch, False, False, 0)
-        wg_ks_lab = Gtk.Label(label="KS")
+        wg_ks_lab = Gtk.Label(label=t("killswitch"))
         wg_ks_lab.get_style_context().add_class("dim")
         wg_ks_lab.set_tooltip_text(t("killswitch"))
         global_row.pack_start(wg_ks_lab, False, False, 0)
@@ -1259,6 +1433,13 @@ class PerdeWindow(Gtk.Window):
         wg_ks_switch.set_active(bool(self.killswitches.get("wg", True)))
         wg_ks_switch.connect("notify::active", self._on_killswitch, "wg")
         global_row.pack_start(wg_ks_switch, False, False, 0)
+        port80_lab = Gtk.Label(label="Port 80")
+        port80_lab.set_tooltip_text("80")
+        global_row.pack_start(port80_lab, False, False, 0)
+        self.port80_switch = Gtk.Switch()
+        self.port80_switch.set_active(bool(self.port80_allowed))
+        self.port80_switch.connect("notify::active", self._on_port80_switch)
+        global_row.pack_start(self.port80_switch, False, False, 0)
         root.pack_start(global_row, False, False, 0)
 
         self.apps_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -1341,6 +1522,8 @@ class PerdeWindow(Gtk.Window):
         for child in list(self.apps_box.get_children()):
             self.apps_box.remove(child)
         for app in list_applications():
+            if not _is_internet_app(app) and not any(self.routing.get(app["id"], {}).values()):
+                continue
             _q = getattr(self, "app_search", "")
             if _q and _q not in app["name"].lower() and _q not in app["id"].lower():
                 continue
@@ -1410,6 +1593,7 @@ class PerdeWindow(Gtk.Window):
                 row.pack_start(btn, False, False, 0)
 
             self.apps_box.pack_start(row, False, False, 0)
+        _save_cap_cache_if_dirty()
         self.apps_box.show_all()
 
     def _refresh_wg_profiles(self, select_name=None):
@@ -1547,6 +1731,28 @@ class PerdeWindow(Gtk.Window):
             env["PERDE_USE_SCOPES"] = "1"
             subprocess.run([PERDE, "stop", "dnscrypt"], env=env, capture_output=True, timeout=60)
             subprocess.run([PERDE, "start", "dnscrypt"], env=env, capture_output=True, timeout=120)
+            _rc, out = run_perde(["routing", "apply"], timeout=300)
+            return out.splitlines()[-1] if out else t("routing_done")
+
+        self._bg(job)
+
+    def _on_port80_switch(self, switch, _param):
+        if getattr(self, "_global_switch_updating", False):
+            return
+        on = bool(switch.get_active())
+        try:
+            save_port80_allowed(on)
+        except OSError as e:
+            self._global_switch_updating = True
+            try:
+                switch.set_active(bool(self.port80_allowed))
+            finally:
+                self._global_switch_updating = False
+            self.msg_label.set_text(t("save_error", error=e))
+            return
+        self.port80_allowed = on
+
+        def job():
             _rc, out = run_perde(["routing", "apply"], timeout=300)
             return out.splitlines()[-1] if out else t("routing_done")
 

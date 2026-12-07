@@ -182,6 +182,7 @@ type firewallOverride struct {
 	KillSwitchI2P *bool    `json:"kill_switch_i2p"`
 	AllowIPv4     *bool    `json:"allow_ipv4"`
 	AllowIPv6     *bool    `json:"allow_ipv6"`
+	BlockHTTP     *bool    `json:"block_http"`
 	BlockedIPs    []string `json:"blocked_ips"`
 }
 
@@ -258,6 +259,9 @@ func Load() Settings {
 				}
 				if ov.Firewall.AllowIPv6 != nil {
 					s.Firewall.AllowIPv6 = *ov.Firewall.AllowIPv6
+				}
+				if ov.Firewall.BlockHTTP != nil {
+					s.Firewall.BlockHTTP = *ov.Firewall.BlockHTTP
 				}
 				if ov.Firewall.BlockedIPs != nil {
 					s.Firewall.BlockedIPs = normalizeIPs(ov.Firewall.BlockedIPs)

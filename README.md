@@ -75,6 +75,8 @@ Also present on the system: `gcc 14`, `nftables`, `iptables`.
 
 ## Build
 
+- Install (also pre-scans app capabilities automatically): `./scripts/install.sh`
+
 ```bash
 ./scripts/build.sh        # or GO=... with another Go
 ./bin/perde status

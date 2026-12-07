@@ -346,6 +346,22 @@ func helperExists() bool {
 	return err == nil && fi.Mode()&0o111 != 0
 }
 
+func resolveAbs(name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	for _, dir := range []string{"/usr/sbin", "/sbin", "/usr/bin", "/bin"} {
+		cand := filepath.Join(dir, name)
+		if fi, err := os.Stat(cand); err == nil && fi.Mode()&0o111 != 0 {
+			return cand
+		}
+	}
+	return name
+}
+
 func sudoCmd(args ...string) *exec.Cmd {
 	if pw := os.Getenv("PERDE_SUDO_PASSWORD"); pw != "" {
 		c := exec.Command("sudo", append([]string{"-S"}, args...)...)
@@ -353,24 +369,14 @@ func sudoCmd(args ...string) *exec.Cmd {
 		return c
 	}
 	if helperExists() {
-		abs := args[0]
-		if !filepath.IsAbs(abs) {
-			if p, err := exec.LookPath(abs); err == nil {
-				abs = p
-			}
-		}
+		abs := resolveAbs(args[0])
 		full := append([]string{helperPath, "run", abs}, args[1:]...)
 		return exec.Command("sudo", full...)
 	}
 	// Grafik oturumda pkexec: parola penceresi GUI ile sorulur (GUI kullanimi icin).
 	if os.Getenv("DISPLAY") != "" {
 		if pk, err := exec.LookPath("pkexec"); err == nil {
-			abs := args[0]
-			if !filepath.IsAbs(abs) {
-				if p, err2 := exec.LookPath(abs); err2 == nil {
-					abs = p
-				}
-			}
+			abs := resolveAbs(args[0])
 			full := append([]string{abs}, args[1:]...)
 			return exec.Command(pk, full...)
 		}
