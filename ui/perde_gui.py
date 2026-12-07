@@ -1767,7 +1767,7 @@ class PerdeWindow(Gtk.Window):
         except OSError as e:
             self._global_switch_updating = True
             try:
-                switch.set_active(bool(self.killswitches.get(mod, True)))
+                switch.set_active(bool(self.killswitches.get(mod, False)))
             finally:
                 self._global_switch_updating = False
             self.msg_label.set_text(t("save_error", error=e))
@@ -1775,6 +1775,11 @@ class PerdeWindow(Gtk.Window):
         self.killswitches[mod] = on
 
         def job():
+            if mod in ("tor", "dnscrypt"):
+                env = dict(os.environ)
+                env["PERDE_USE_SCOPES"] = "1"
+                subprocess.run([PERDE, "stop", "dnscrypt"], env=env, capture_output=True, timeout=60)
+                subprocess.run([PERDE, "start", "dnscrypt"], env=env, capture_output=True, timeout=120)
             _rc, out = run_perde(["routing", "apply"], timeout=300)
             return out.splitlines()[-1] if out else t("routing_done")
 

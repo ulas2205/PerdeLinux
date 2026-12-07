@@ -276,8 +276,9 @@ func Load() Settings {
 			}
 		}
 	}
-	// Global WG modunda DNSCrypt cikisi Tor'a degil WG tuneline gider.
-	if routingModeRaw() == "global-wg" {
+	// DNSCrypt cikisi yalniz Tor kill-switch acikken Tor'dan gider;
+	// kapaliyken DNS dogrudan (sifreli) bagimsiz calisir. Global WG'de de dogrudan (tunel uzerinden).
+	if routingModeRaw() == "global-wg" || !s.Firewall.KillSwitchTor {
 		s.DNSCrypt.OutboundProxy = ""
 	}
 	return s

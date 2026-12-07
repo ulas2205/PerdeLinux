@@ -146,6 +146,9 @@ func build(s settings.FirewallSettings, tor settings.TorSettings, uid int, apps 
 			fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" meta mark set 0x00000002 accept\n", a.Level, a.Path)
 		}
 	}
+	for _, a := range wgApps {
+		fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" meta mark set 0x00000001 accept\n", a.Level, a.Path)
+	}
 	if !s.AllowIPv4 && mode != modeGlobalTor {
 		if mode == modeGlobalWG && wgIface != "" {
 			fmt.Fprintf(&b, "    oifname \"%s\" accept\n", wgIface)
