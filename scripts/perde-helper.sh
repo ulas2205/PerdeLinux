@@ -41,7 +41,7 @@ run)
       ;;
     /usr/bin/ip)
       case "${2:-}" in link|route|address|rule) ;; *) deny "ip $*";; esac
-      case "${3:-}" in add|delete|replace|set|show) ;; *) deny "ip $*";; esac
+      case "${3:-}" in add|delete|del|replace|set|show|flush) ;; *) deny "ip $*";; esac
       exec "$@"
       ;;
     /usr/bin/cp)

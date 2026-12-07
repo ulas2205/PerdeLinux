@@ -1145,6 +1145,20 @@ def _binary_can_connect(path):
     return capable
 
 
+_ICON_PIXBUF_CACHE = {}
+
+
+def _icon_image(name):
+    if name in _ICON_PIXBUF_CACHE:
+        return Gtk.Image.new_from_pixbuf(_ICON_PIXBUF_CACHE[name])
+    try:
+        pixbuf = Gtk.IconTheme.get_default().load_icon(name, 24, 0)
+        _ICON_PIXBUF_CACHE[name] = pixbuf
+        return Gtk.Image.new_from_pixbuf(pixbuf)
+    except Exception:
+        return Gtk.Image.new_from_icon_name(name, Gtk.IconSize.BUTTON)
+
+
 def _is_internet_app(app):
     """Sistemde baglanti kurabilen uygulama mi? (anlik baglanti degil, yeti)"""
     cats = {c.strip().lower() for c in (app.get("categories") or "").split(";") if c.strip()}
@@ -1518,9 +1532,49 @@ class PerdeWindow(Gtk.Window):
         )
         self._theme_provider = provider
 
+    def _effective_active(self, app_id, channel):
+        individual = bool(self.routing.get(app_id, {}).get(channel, False))
+        mode = getattr(self, "routing_mode", "per-app")
+        if mode == "global-tor" and channel == "tor":
+            return True
+        if mode == "global-wg" and channel == "wg":
+            return True
+        if mode != "per-app" and channel in ("tor", "wg", "i2p"):
+            return False
+        return individual
+
+    def _style_row(self, app_id):
+        widgets = getattr(self, "_row_widgets", {}).get(app_id)
+        if widgets is None:
+            self._build_app_rows()
+            return
+        entry = self.routing.get(app_id, {})
+        blocked = bool(entry.get("blocked", False))
+        name_lab = widgets["name"]
+        id_lab = widgets["id"]
+        if blocked:
+            name_lab.set_markup('<span foreground="#ff6b6b"><b>' + GLib.markup_escape_text(widgets["app_name"]) + "</b></span>")
+            id_lab.set_markup('<span foreground="#ff6b6b">' + GLib.markup_escape_text(app_id) + "</span>")
+        else:
+            name_lab.set_markup("<b>" + GLib.markup_escape_text(widgets["app_name"]) + "</b>")
+            id_lab.set_text(app_id)
+            id_lab.get_style_context().add_class("dim")
+        global_mode = getattr(self, "routing_mode", "per-app") != "per-app"
+        for channel, btn in widgets["btns"].items():
+            active = self._effective_active(app_id, channel)
+            ctx = btn.get_style_context()
+            ctx.remove_class("toggle-on")
+            ctx.remove_class("blocked-on")
+            if active:
+                ctx.add_class("blocked-on" if channel == "blocked" else "toggle-on")
+            btn.set_sensitive(not global_mode and not (blocked and channel != "blocked"))
+            if channel == "blocked":
+                btn.set_image(_icon_image("network-wireless-offline" if blocked else "network-wireless"))
+
     def _build_app_rows(self):
         for child in list(self.apps_box.get_children()):
             self.apps_box.remove(child)
+        self._row_widgets = {}
         for app in list_applications():
             if not _is_internet_app(app) and not any(self.routing.get(app["id"], {}).values()):
                 continue
@@ -1531,10 +1585,7 @@ class PerdeWindow(Gtk.Window):
             row.get_style_context().add_class("approw")
 
             icon_name = app.get("icon") or "application-x-executable"
-            try:
-                img = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.BUTTON)
-            except Exception:  # noqa: BLE001
-                img = Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.BUTTON)
+            img = _icon_image(icon_name)
             row.pack_start(img, False, False, 0)
 
             left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -1565,6 +1616,7 @@ class PerdeWindow(Gtk.Window):
             row.pack_start(left, True, True, 0)
 
             entry_blocked = bool(self.routing.get(app["id"], {}).get("blocked", False))
+            btns = {}
             for channel, text in (("tor", "TOR"), ("wg", "WG"), ("i2p", "I2P"), ("blocked", "")):
                 active = bool(self.routing.get(app["id"], {}).get(channel, False))
                 _mode = getattr(self, "routing_mode", "per-app")
@@ -1576,11 +1628,7 @@ class PerdeWindow(Gtk.Window):
                     active = False
                 if channel == "blocked":
                     btn = Gtk.Button()
-                    icon_name = "network-wireless-offline" if active else "network-wireless"
-                    try:
-                        btn.set_image(Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.BUTTON))
-                    except Exception:
-                        btn.set_label("Wi-Fi")
+                    btn.set_image(_icon_image("network-wireless-offline" if active else "network-wireless"))
                     btn.set_tooltip_text(t("block_internet"))
                 else:
                     btn = Gtk.Button(label=text)
@@ -1591,7 +1639,9 @@ class PerdeWindow(Gtk.Window):
                     btn.set_sensitive(False)
                 btn.connect("clicked", self._on_app_toggle, app["id"], channel)
                 row.pack_start(btn, False, False, 0)
+                btns[channel] = btn
 
+            self._row_widgets[app["id"]] = {"name": name_lab, "id": id_lab, "app_name": app["name"], "btns": btns}
             self.apps_box.pack_start(row, False, False, 0)
         _save_cap_cache_if_dirty()
         self.apps_box.show_all()
@@ -1804,7 +1854,11 @@ class PerdeWindow(Gtk.Window):
             self.global_wg_switch.set_active(mode == "global-wg")
         finally:
             self._global_switch_updating = False
-        self._build_app_rows()
+        if getattr(self, "_row_widgets", None):
+            for _id in list(self._row_widgets):
+                self._style_row(_id)
+        else:
+            self._build_app_rows()
         if mode == "global-tor":
             self.msg_label.set_text(t("global_on_msg"))
             flag, done_key = "--global-tor", "global_on_done"
@@ -1980,7 +2034,7 @@ class PerdeWindow(Gtk.Window):
         except OSError as e:
             self.msg_label.set_text(t("save_error", error=e))
             return
-        self._build_app_rows()
+        self._style_row(app_id)
         if channel == "tor":
             state = t("on") if cur[channel] else t("off")
             self.msg_label.set_text(t("app_tor_state", app=app_id, state=state))
@@ -1995,7 +2049,6 @@ class PerdeWindow(Gtk.Window):
                 self.msg_label.set_text(t("internet_blocked", app=app_id))
             else:
                 self.msg_label.set_text(t("internet_allowed", app=app_id))
-            self.refresh()
 
             def job_blocked():
                 _rc, out = run_perde(["routing", "apply"], timeout=300)
@@ -2180,7 +2233,7 @@ class PerdeWindow(Gtk.Window):
         except OSError as e:
             self.msg_label.set_text(t("save_error", error=e))
             return
-        self._build_app_rows()
+        self._style_row(target)
         self.msg_label.set_text(t("internet_blocked", app=target))
         self._run_routing_apply_bg()
 

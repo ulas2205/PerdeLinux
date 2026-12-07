@@ -458,9 +458,9 @@ func endpointRouteStep(ipBin, endpoint, iface string) *wgStep {
 	if dev == "" || dev == iface {
 		return nil
 	}
-	argv := []string{ipBin, "route", "add", ipStr + "/32", "dev", dev}
+	argv := []string{ipBin, "route", "replace", ipStr + "/32", "dev", dev}
 	if via != "" {
-		argv = []string{ipBin, "route", "add", ipStr + "/32", "via", via, "dev", dev}
+		argv = []string{ipBin, "route", "replace", ipStr + "/32", "via", via, "dev", dev}
 	}
 	return &wgStep{argv: argv, ignoreErr: true}
 }
@@ -598,6 +598,7 @@ func wgDown(iface string, dry bool) int {
 		return 0
 	}
 	wgDownInternal(iface)
+	deleteWGPolicyRouting()
 	fmt.Printf("WireGuard down uygulandi (arayuz %s)\n", iface)
 	return 0
 }
@@ -1003,11 +1004,39 @@ func ensureAppScope(id string) (firewall.AppScope, error) {
 	return firewall.AppScope{Path: p, Level: lvl}, nil
 }
 
+// procBelongsToApp, pgrep -f adaylarini argv0/exe/comm ile dogrular.
+// Boylece komut satirinda uygulama adini geciren masum surecler (ornegin
+// betigi "brave" kelimesi gecen bir kabuk, editor, grep) kapsama alinmaz.
+func procBelongsToApp(pid int, patterns []string) bool {
+	candidates := []string{}
+	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && len(data) > 0 {
+		if parts := strings.Split(string(data), "\x00"); len(parts) > 0 && parts[0] != "" {
+			candidates = append(candidates, filepath.Base(parts[0]))
+		}
+	}
+	if exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil && exe != "" {
+		candidates = append(candidates, filepath.Base(exe))
+	}
+	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); err == nil {
+		candidates = append(candidates, strings.TrimSpace(string(data)))
+	}
+	for _, c := range candidates {
+		lc := strings.ToLower(c)
+		for _, pat := range patterns {
+			if strings.Contains(lc, strings.ToLower(pat)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func appProcessPIDs(id string) []int {
 	excl := ancestorPIDs()
+	patterns := appPatterns(id)
 	seen := map[int]bool{}
-	var out []int
-	for _, pat := range appPatterns(id) {
+	var candidates []int
+	for _, pat := range patterns {
 		o, err := exec.Command("pgrep", "-f", pat).CombinedOutput()
 		if err != nil {
 			continue
@@ -1018,6 +1047,12 @@ func appProcessPIDs(id string) []int {
 				continue
 			}
 			seen[pid] = true
+			candidates = append(candidates, pid)
+		}
+	}
+	var out []int
+	for _, pid := range candidates {
+		if procBelongsToApp(pid, patterns) {
 			out = append(out, pid)
 		}
 	}
@@ -1051,13 +1086,47 @@ func migratePIDs(pids []int, targetCgroup string) int {
 
 func cleanupAppScope(id string) {
 	unit := "perde-app-" + sanitizeUnitPart(id) + ".scope"
-	if p := scopePathOf(unit); p != "" {
-		target := filepath.Dir(p)
+	mgr := procman.New()
+	pidfile := filepath.Join(mgr.StateDir, "pids", "app-"+sanitizeUnitPart(id)+".pid")
+	placeholder := -1
+	if data, err := os.ReadFile(pidfile); err == nil {
+		placeholder, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+	}
+	scopePath := scopePathOf(unit)
+	if scopePath != "" {
+		target := filepath.Dir(scopePath)
 		_ = migratePIDs(appProcessPIDs(id), target)
+		// Hala scope icinde kullanici sureci kaldiysa unit'i durdurma (surec olmesin).
+		if data, err := os.ReadFile(filepath.Join(scopePath, "cgroup.procs")); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				pid, err := strconv.Atoi(strings.TrimSpace(line))
+				if err == nil && pid > 1 && pid != placeholder {
+					return
+				}
+			}
+		}
 	}
 	_ = exec.Command("systemctl", "--user", "stop", unit).Run()
-	mgr := procman.New()
-	_ = os.Remove(filepath.Join(mgr.StateDir, "pids", "app-"+sanitizeUnitPart(id)+".pid"))
+	_ = os.Remove(pidfile)
+}
+
+// ensureOpenCodeExempt, calisan OpenCode sureclerini (Electron + opencode-cli
+// + opencode-pty) perde-app-opencode.scope kapsamına taşır. nft kuralları bu
+// kapsamı her modda VPN/Tor dışında tutar; böylece Perde açıkken bile
+// OpenCode baglantisi dogrudan gider.
+func ensureOpenCodeExempt() {
+	pids := appProcessPIDs("opencode")
+	if len(pids) == 0 {
+		return
+	}
+	sc, err := ensureAppScope("opencode")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "OpenCode istisna kapsami olusturulamadi: %v\n", err)
+		return
+	}
+	if n := migratePIDs(pids, sc.Path); n > 0 {
+		fmt.Printf("OpenCode istisnasi: %d surec VPN disi kapsama alindi\n", n)
+	}
 }
 
 func removeFirefoxProxyBlock() int {
@@ -1197,6 +1266,9 @@ func cmdWatch(args []string) int {
 		ksI2P := settings.Load().Firewall.KillSwitchI2P
 		iter++
 		modeNow := loadRoutingMode()
+		if iter%30 == 1 {
+			ensureOpenCodeExempt()
+		}
 		torUp := portOpenLocal("127.0.0.1:9050")
 		i2pUp := portOpenLocal("127.0.0.1:4444")
 		needWG := modeNow == "global-wg"
@@ -1376,6 +1448,25 @@ func wgHandshakeFresh(iface string) bool {
 		}
 	}
 	return false
+}
+
+// wgHandshakeWait, arayuz ayaga kalktiktan sonra trafik uretip el sikismayi
+// bekler. Arayuz tek basina el sikismaz; ilk paket bunu tetikler.
+func wgHandshakeWait(iface string) bool {
+	deadline := time.Now().Add(25 * time.Second)
+	triggered := false
+	for time.Now().Before(deadline) {
+		if wgHandshakeFresh(iface) {
+			return true
+		}
+		if !triggered {
+			triggered = true
+			_, _ = exec.Command("ping", "-n", "-I", iface, "-c", "1", "-W", "3", "1.1.1.1").CombinedOutput()
+			continue
+		}
+		time.Sleep(time.Second)
+	}
+	return wgHandshakeFresh(iface)
 }
 
 func directHTTPOK() bool {
@@ -1647,6 +1738,8 @@ func ensureWGUpPerApp() (string, error) {
 	if rc := wgUpPerApp(p, file, iface); rc != 0 {
 		return "", fmt.Errorf("wg up basarisiz: %s", iface)
 	}
+	// Ilk paketi gonderip el sikismayi tetikle (takilma durumunda apply'i bekletme).
+	_, _ = exec.Command("ping", "-n", "-I", iface, "-c", "1", "-W", "3", "1.1.1.1").CombinedOutput()
 	restoreMainDefaultRoute(iface)
 	if err := ensureRelay("wg", iface); err != nil {
 		return "", err
@@ -1727,21 +1820,97 @@ func wgDownAllRestoring() {
 		wgBin = "wg"
 	}
 	out, err := sudoCmd(wgBin, "show", "interfaces").CombinedOutput()
-	if err != nil {
-		return
+	if err == nil {
+		for _, iface := range strings.Fields(string(out)) {
+			restoreMainDefaultRoute(iface)
+			wgDownInternal(iface)
+		}
 	}
-	for _, iface := range strings.Fields(string(out)) {
-		restoreMainDefaultRoute(iface)
-		wgDownInternal(iface)
-	}
+	deleteWGPolicyRouting()
 }
 
 func deleteWGPolicyRouting() {
-	_ = sudoCmd("ip", "rule", "del", "fwmark", "1").Run()
-	_ = sudoCmd("ip", "route", "flush", "table", "100").Run()
+	for _, mark := range []string{"1", "3"} {
+		for i := 0; i < 5; i++ {
+			if err := sudoCmd("ip", "rule", "delete", "fwmark", mark).Run(); err != nil {
+				break
+			}
+		}
+	}
+	for i := 0; i < 5; i++ {
+		if err := sudoCmd("ip", "route", "delete", "default", "table", "100").Run(); err != nil {
+			break
+		}
+	}
+}
+
+// ensureOpenCodeBypassRouting, global WG ana rotayi devralmadan once eski
+// varsayilan rotayi table 100'e kaydeder ve fwmark 3 kuralini ekler. Boylece
+// nft'de mark 3 ile isaretlenen OpenCode paketleri WG yerine dogrudan gider.
+func ensureOpenCodeBypassRouting(iface, endpoint string) {
+	ipBin, err := exec.LookPath("ip")
+	if err != nil {
+		ipBin = "ip"
+	}
+	parseViaDev := func(out string) (string, string) {
+		f := strings.Fields(out)
+		var via, dev string
+		for i, x := range f {
+			if x == "via" && i+1 < len(f) {
+				via = f[i+1]
+			}
+			if x == "dev" && i+1 < len(f) {
+				dev = f[i+1]
+			}
+		}
+		return via, dev
+	}
+	hasTableDefault := false
+	if out, err := exec.Command(ipBin, "route", "show", "table", "100", "default").CombinedOutput(); err == nil {
+		hasTableDefault = len(strings.Fields(string(out))) > 0
+	}
+	if !hasTableDefault {
+		var via, dev string
+		if out, err := exec.Command(ipBin, "route", "show", "default").CombinedOutput(); err == nil {
+			via, dev = parseViaDev(string(out))
+		}
+		if (dev == "" || dev == iface) && endpoint != "" {
+			host := endpoint
+			if strings.HasPrefix(host, "[") {
+				if idx := strings.Index(host, "]"); idx >= 0 {
+					host = host[1:idx]
+				}
+			} else if idx := strings.LastIndex(host, ":"); idx > 0 {
+				host = host[:idx]
+			}
+			if out, err := exec.Command(ipBin, "route", "get", host).CombinedOutput(); err == nil {
+				if v2, d2 := parseViaDev(string(out)); d2 != "" && d2 != iface {
+					via, dev = v2, d2
+				}
+			}
+		}
+		if dev != "" && dev != iface {
+			args := []string{"route", "replace", "default"}
+			if via != "" {
+				args = append(args, "via", via)
+			}
+			args = append(args, "dev", dev, "table", "100")
+			if err := sudoCmd(append([]string{"ip"}, args...)...).Run(); err != nil {
+				fmt.Fprintf(os.Stderr, "uyari: OpenCode bypass rotasi yazilamadi: %v\n", err)
+			}
+		} else {
+			fmt.Fprintln(os.Stderr, "uyari: OpenCode bypass icin eski varsayilan rota bulunamadi, istisna uygulanamayabilir")
+		}
+	}
+	if out, err := exec.Command(ipBin, "rule", "show").CombinedOutput(); err == nil {
+		if !strings.Contains(string(out), "fwmark 0x3") {
+			_ = sudoCmd("ip", "rule", "add", "fwmark", "3", "table", "100").Run()
+		}
+	}
 }
 
 func cmdRoutingGlobalWG() int {
+	ensureOpenCodeExempt()
 	if n := removeFirefoxProxyBlock(); n > 0 {
 		fmt.Printf("Firefox proxy blogu %d profilden kaldirildi (yonlendirme firewall ile yapiliyor)\n", n)
 	}
@@ -1802,9 +1971,17 @@ func cmdRoutingGlobalWG() int {
 			wgDownInternal(iface)
 		}
 	}
+	endpoint := ""
+	if len(p.Peers) > 0 {
+		endpoint = p.Peers[0].Endpoint
+	}
+	ensureOpenCodeBypassRouting(iface, endpoint)
 	if rc := wgUpRouting(p, file, iface); rc != 0 {
+		deleteWGPolicyRouting()
 		return 1
 	}
+	// Tunel el sikismayi tamamla; DNSCrypt ilk denemeleri bosa gitmesin.
+	_ = wgHandshakeWait(iface)
 	restartDnscrypt()
 	mgr := procman.New()
 	script := firewall.ScriptGlobalWG(s.Firewall, s.Tor, os.Getuid(), wgPort, iface)
@@ -1823,12 +2000,14 @@ func cmdRoutingGlobalWG() int {
 	if err := chk.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "betik gecersiz, uygulanmiyor: %v\n", err)
 		wgDownInternal(iface)
+		deleteWGPolicyRouting()
 		return 1
 	}
 	snap, serr := snapshotRuleset(mgr.StateDir)
 	if serr != nil {
 		fmt.Fprintln(os.Stderr, "yedek alinamadi, uygulanmiyor:", serr)
 		wgDownInternal(iface)
+		deleteWGPolicyRouting()
 		return 1
 	}
 	fmt.Println(i18n.T("firewall_backup"), snap)
@@ -1842,6 +2021,7 @@ func cmdRoutingGlobalWG() int {
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "nft uygulanamadi: %v\n", err)
 		wgDownInternal(iface)
+		deleteWGPolicyRouting()
 		return 1
 	}
 	exe, _ := os.Executable()
@@ -1857,9 +2037,9 @@ func cmdRoutingGlobalWG() int {
 	} else {
 		fmt.Fprintf(os.Stderr, "uyari: rollback zamanlayicisi kurulamadi: %v\n", err)
 	}
-	hWg := wgHandshakeFresh(iface)
 	hDns := dnsQueryOKWait()
 	hCurl := directHTTPOK()
+	hWg := wgHandshakeWait(iface)
 	fmt.Fprintf(os.Stderr, "wg=%v dns=%v http=%v\n", hWg, hDns, hCurl)
 	if hWg && hDns && hCurl {
 		if armed {
@@ -1876,6 +2056,7 @@ func cmdRoutingGlobalWG() int {
 }
 
 func cmdRoutingGlobal() int {
+	ensureOpenCodeExempt()
 	if n := removeFirefoxProxyBlock(); n > 0 {
 		fmt.Printf("Firefox proxy blogu %d profilden kaldirildi (yonlendirme firewall ile yapiliyor)\n", n)
 	}
@@ -1950,6 +2131,7 @@ func cmdRouting(args []string) int {
 	if n := removeFirefoxProxyBlock(); n > 0 {
 		fmt.Printf("Firefox proxy blogu %d profilden kaldirildi (yonlendirme firewall ile yapiliyor)\n", n)
 	}
+	ensureOpenCodeExempt()
 	prevMode := loadRoutingMode()
 	mode := prevMode
 	if hasFlag(args, "--global") || hasFlag(args, "--global-tor") {
@@ -2219,6 +2401,9 @@ func cmdFirewall(args []string) int {
 		fmt.Println("Betik gecerli (uygulanmadi).")
 		return 0
 	case "apply":
+		if !dry {
+			ensureOpenCodeExempt()
+		}
 		script := firewall.Script(settings.Load().Firewall, settings.Load().Tor, os.Getuid())
 		if err := os.MkdirAll(genDir, 0o700); err != nil {
 			fmt.Fprintln(os.Stderr, "dizin olusturulamadi:", err)
@@ -2308,6 +2493,7 @@ func cmdFirewall(args []string) int {
 				rc = 1
 			}
 		}
+		deleteWGPolicyRouting()
 		if rc == 0 {
 			fmt.Println(i18n.T("firewall_flushed"))
 		}

@@ -129,7 +129,9 @@ func Default() Settings {
 			OutboundProxy:     "127.0.0.1:9050",
 		},
 		I2P: I2PDSettings{
-			UseIPv6:       true,
+			// Varsayilan IPv6 kapali: Perde varsayilaninda IPv6 engellidir ve
+			// rotasiz IPv6, i2pd SSU2'yi ulasilamaz eslere bogar; IPv4 yeterli.
+			UseIPv6:       false,
 			HTTPPort:      7070,
 			HTTPProxyPort: 4444,
 		},

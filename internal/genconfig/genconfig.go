@@ -159,7 +159,8 @@ func I2PConfFromSettings(s settings.I2PDSettings) string {
 		proxyPort = 4444
 	}
 	fmt.Fprintf(&b, "port = %d\n", proxyPort)
-	b.WriteString("outproxy = http://proxy.i2p\n")
+	// proxy.i2p adres defterlerinde yok; listelerde bulunan genel cikis kullanilir.
+	b.WriteString("outproxy = http://outproxy.acetone.i2p\n")
 	b.WriteString("[ntcp2]\nenabled = true\n[ssu2]\nenabled = true\n[upnp]\nenabled = false\n")
 	if s.OutboundProxy != "" {
 		fmt.Fprintf(&b, "# ntcp proxy (faz2): %s\n", s.OutboundProxy)

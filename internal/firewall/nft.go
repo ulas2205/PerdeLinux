@@ -78,6 +78,11 @@ func build(s settings.FirewallSettings, tor settings.TorSettings, uid int, apps 
 		if tp == 0 {
 			tp = 9040
 		}
+		// OpenCode istisnasi: DNS yukaridaki kuralla dnscrypt'e gider,
+		// diger trafik DNAT'a girmeden dogrudan cikar (her modda gecerli).
+		if p, lvl, ok := findScopePath(uid, "perde-app-opencode.scope"); ok {
+			fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" accept\n", lvl, p)
+		}
 		if mode == modePerApp {
 			if s.KillSwitchTor {
 				for _, a := range apps {
@@ -121,6 +126,15 @@ func build(s settings.FirewallSettings, tor settings.TorSettings, uid int, apps 
 			fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" accept\n", lvl, p)
 		} else {
 			fmt.Fprintf(&b, "    # %s scope yok, muafiyet atlandi\n", unit)
+		}
+	}
+	// OpenCode istisnasi: her zaman dogrudan baglanti (VPN/Tor disi).
+	// Global WG'de fwmark 3 ile table 100'deki ana varsayilan rotaya yonlendirilir.
+	if p, lvl, ok := findScopePath(uid, "perde-app-opencode.scope"); ok {
+		if mode == modeGlobalWG {
+			fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" meta mark set 0x00000003 accept\n", lvl, p)
+		} else {
+			fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" accept\n", lvl, p)
 		}
 	}
 	// Internete kapatilan uygulamalar: established de dahil her seyi dusur (loopback haric)
@@ -208,7 +222,7 @@ func build(s settings.FirewallSettings, tor settings.TorSettings, uid int, apps 
 		b.WriteString("  chain output6 {\n")
 		b.WriteString("    type filter hook output priority mangle; policy drop;\n")
 		b.WriteString("    oifname \"lo\" accept\n")
-		for _, unit := range []string{"perde-dnscrypt.scope", "perde-tor.scope", "perde-i2p.scope", "perde-relay-wg.scope", "perde-relay-i2p.scope"} {
+		for _, unit := range []string{"perde-dnscrypt.scope", "perde-tor.scope", "perde-i2p.scope", "perde-relay-wg.scope", "perde-relay-i2p.scope", "perde-app-opencode.scope"} {
 			if p, lvl, ok := findScopePath(uid, unit); ok {
 				fmt.Fprintf(&b, "    socket cgroupv2 level %d \"%s\" accept\n", lvl, p)
 			}

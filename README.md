@@ -35,9 +35,10 @@ Developer: **Ulaş Çavuşoğlu** ([@ulas2205](https://github.com/ulas2205))
   `uncensoreddns-dk-ipv4` (Denmark). Anycast services such as Cloudflare/Quad9
   appeared as Istanbul (Türkiye) because the nearest PoP answered; they are
   therefore not in the default list.
-- DNSCrypt egress goes over **Tor SOCKS (`127.0.0.1:9050`)** (direct via the
-  WG tunnel in whole-system WG mode); if encrypted servers are unreachable it
-  fails closed instead of falling back to plain DNS.
+- DNSCrypt egress goes over **Tor SOCKS (`127.0.0.1:9050`)** only when the Tor
+  kill switch is on (direct — via the WG tunnel in whole-system WG mode —
+  otherwise), so DNS works independently of Tor; if encrypted servers are
+  unreachable it fails closed instead of falling back to plain DNS.
 - **Ad/malware blocking without a browser extension:** StevenBlack lists ship
   with the app and can be selected in the DNSCrypt card dropdown
   (Ads, +News, +Gambling, +Adult). All apps' DNS queries are filtered.
@@ -46,6 +47,12 @@ Developer: **Ulaş Çavuşoğlu** ([@ulas2205](https://github.com/ulas2205))
 - **I2P** is independent of Tor (works with Tor off). Per-app I2P is not
   transparent: it applies the I2P HTTP proxy (`127.0.0.1:4444`) to apps
   launched from Perde, with direct egress blocked when its kill switch is on.
+  Clearnet egress through I2P uses the public `outproxy.acetone.i2p` outproxy
+  (the historical `proxy.i2p` name is not present in current addressbooks).
+- **OpenCode exception:** running OpenCode processes are always kept outside
+  the VPN/Tor routing (direct connection in every mode, including whole-system
+  WireGuard via a fwmark policy route), so Perde never breaks the OpenCode
+  session itself. Their DNS still goes through DNSCrypt.
 
 ## Status
 
