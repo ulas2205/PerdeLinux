@@ -257,18 +257,36 @@ func expandModules(arg string) ([]string, bool) {
 	switch strings.ToLower(arg) {
 	case "all":
 		return []string{"tor", "dnscrypt", "i2p"}, true
-	case "tor", "dnscrypt", "i2p":
+	case "tor", "dnscrypt", "i2p", "wg":
 		return []string{strings.ToLower(arg)}, true
 	}
 	return nil, false
 }
 
+// expandEnabled, kill switch'i acik olan kanallari dondurur.
+// "perde start enabled" yalnizca kullaniciya ait acik kanallari baslatir;
+// hicbir kanal kapaliysa hicbiri baslatilmaz (sistem acaraga tamamen pasif kalir).
+func expandEnabled() []string {
+	return settings.Load().EnabledChannels()
+}
+
 func cmdStart(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "kullanim: perde start <tor|dnscrypt|i2p|all>")
+		fmt.Fprintln(os.Stderr, "kullanim: perde start <tor|dnscrypt|i2p|all|enabled>")
 		return 2
 	}
 	names, ok := expandModules(args[0])
+	if !ok {
+		if strings.EqualFold(args[0], "enabled") {
+			names = expandEnabled()
+			ok = true
+			if len(names) == 0 {
+				fmt.Println("Acik kanal yok (kill switch'lar kapali) - hicbir modul baslatilmadi.")
+				return 0
+			}
+			fmt.Println("Kill switch'lara gore baslatilan kanallar:", strings.Join(names, ", "))
+		}
+	}
 	if !ok {
 		fmt.Fprintln(os.Stderr, "bilinmeyen modul:", args[0])
 		return 2
@@ -292,6 +310,16 @@ func cmdStart(args []string) int {
 	}
 	rc := 0
 	for _, n := range names {
+		if n == "wg" {
+			// WireGuard bir modul degil; profil arayuzu + relay ile acilir.
+			if _, err := ensureWGUpPerApp(); err != nil {
+				fmt.Fprintf(os.Stderr, "wg acilamadi: %v\n", err)
+				rc = 1
+			} else {
+				fmt.Println("WireGuard acildi (per-app)")
+			}
+			continue
+		}
 		pid, err := mgr.Start(n)
 		if err != nil {
 			if pid > 0 {
@@ -309,7 +337,7 @@ func cmdStart(args []string) int {
 
 func cmdStop(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "kullanim: perde stop <tor|dnscrypt|i2p|all>")
+		fmt.Fprintln(os.Stderr, "kullanim: perde stop <tor|dnscrypt|i2p|wg|all>")
 		return 2
 	}
 	names, ok := expandModules(args[0])
@@ -319,13 +347,41 @@ func cmdStop(args []string) int {
 	}
 	mgr := procman.New()
 	rc := 0
+	stopAll := strings.EqualFold(args[0], "all")
 	for _, n := range names {
+		if n == "wg" {
+			// WireGuard: arayuz + policy routing + varsayilan rota geri alinir.
+			deleteWGPolicyRouting()
+			wgDownAllRestoring()
+			stopRelay("wg")
+			fmt.Println("WireGuard kapatildi (arayuz, policy routing ve varsayilan rota temizlendi)")
+			continue
+		}
 		if err := mgr.Stop(n); err != nil {
 			fmt.Printf("%s: %v\n", n, err)
 			rc = 1
 			continue
 		}
 		fmt.Printf(i18n.T("module_stopped")+"\n", n)
+		// Kanal kapandi: o kanala ait ag artiklari ANINDA temizlenir.
+		switch n {
+		case "tor":
+			stopRelay("tor")
+		case "dnscrypt":
+			// Perde'nin yazdigi resolv.conf geri alinir (sistem DNS'i geri gelir).
+			restoreResolvConf()
+		case "i2p":
+			stopRelay("i2p")
+		}
+	}
+	if stopAll {
+		// Tam kapama: firewall tablolari, policy routing, DNS ve tum relay'ler temizlenir.
+		deleteWGPolicyRouting()
+		wgDownAllRestoring()
+		stopRelay("wg")
+		restoreResolvConf()
+		_ = cmdFirewall([]string{"flush"})
+		fmt.Println("Perde tamamen kapandi (firewall, routing, DNS ve relay'ler temizlendi)")
 	}
 	return rc
 }
@@ -1674,6 +1730,11 @@ func handleRelayConn(client net.Conn, mode, iface string, v6 bool) {
 			})
 			return cerr
 		}}
+		// Kaynak IP: WireGuard arayuzunun adresi. Policy routing
+		// (ip rule from <wg-ip> table 101) bu paketleri tunele yollar.
+		if ip4 := ifaceIPv4(iface); ip4 != nil {
+			d.LocalAddr = &net.TCPAddr{IP: ip4}
+		}
 		upstream, err = d.Dial("tcp", dst)
 	} else {
 		var pc net.Conn
@@ -1817,6 +1878,125 @@ func stopRelay(mode string) {
 	_ = os.Remove(relayPidPath(mode))
 }
 
+// captureDefaultRoute, sistem varsayilan rotasinin (via/dev) anlik durumunu dondurur.
+// Per-app modda WireGuard acilirken ana rotanin DEGISMEDIGINI dogrulamak icin kullanilir.
+func captureDefaultRoute() (via, dev string, ok bool) {
+	ipBin, err := exec.LookPath("ip")
+	if err != nil {
+		return "", "", false
+	}
+	out, err := exec.Command(ipBin, "route", "show", "default").CombinedOutput()
+	if err != nil {
+		return "", "", false
+	}
+	fields := strings.Fields(string(out))
+	for i, f := range fields {
+		if f == "via" && i+1 < len(fields) {
+			via = fields[i+1]
+		}
+		if f == "dev" && i+1 < len(fields) {
+			dev = fields[i+1]
+		}
+	}
+	return via, dev, dev != ""
+}
+
+// restoreDefaultRoute, kaydedilen varsayilan rotayi geri yukler.
+func restoreDefaultRoute(via, dev string) {
+	if dev == "" {
+		return
+	}
+	ipBin, err := exec.LookPath("ip")
+	if err != nil {
+		ipBin = "ip"
+	}
+	args := []string{ipBin, "route", "replace", "default"}
+	if via != "" {
+		args = append(args, "via", via)
+	}
+	args = append(args, "dev", dev)
+	_ = sudoCmd(args...).Run()
+}
+
+// ensurePerAppWGNotGlobal, per-app WireGuard modunda sistemin varsayilan
+// rotasinin WireGuard arayuzune kaymasini engeller.
+// Per-app modda yalnizca secili uygulama trafigi VPN'e yonlendirilir;
+// sistemin geri kalani DOGRUDAN cikar. Bir uygulama icin WG anahtari
+// acildiginda sistem geneli VPN acilmamalidir.
+func ensurePerAppWGNotGlobal(iface string) {
+	_, dev, ok := captureDefaultRoute()
+	if !ok || dev != iface {
+		return
+	}
+	// Ana rota WG arayuzunde: endpoint'e giden gercek rotayi bulup geri al.
+	restoreMainDefaultRoute(iface)
+	if _, dev2, ok2 := captureDefaultRoute(); ok2 && dev2 == iface {
+		fmt.Fprintln(os.Stderr, "uyari: varsayilan rota WireGuard arayuzunde kaldi, per-app modda geri alinamadi")
+	} else {
+		fmt.Println("Per-app mod: sistem varsayilan rotası VPN'e kaymadı (yalnızca seçili uygulama yönlendirildi)")
+	}
+}
+
+// wgPolicyTable, per-app WireGuard icin ayri policy routing tablosu.
+// Bu tablo SADECE relay'in kaynak IP'sine sahip paketleri tuneLe yollar;
+// sistemin varsayilan rotasi DEGISTIRILMEZ (per-app = sistem geneli VPN olmaz).
+const wgPolicyTable = "101"
+
+// ifaceIPv4, arayuzun IPv4 adresini dondurur (nil ise bulunamadi).
+func ifaceIPv4(name string) net.IP {
+	if name == "" {
+		return nil
+	}
+	ifi, err := net.InterfaceByName(name)
+	if err != nil {
+		return nil
+	}
+	addrs, err := ifi.Addrs()
+	if err != nil {
+		return nil
+	}
+	for _, a := range addrs {
+		if ipnet, ok := a.(*net.IPNet); ok {
+			if ip4 := ipnet.IP.To4(); ip4 != nil {
+				return ip4
+			}
+		}
+	}
+	return nil
+}
+
+// setupWGPolicyRouting, relay'in cikisini WireGuard tuneline yonlendirir.
+// Kaynak IP'ye gore policy routing (ip rule from <wg-ip> table 101) kullanilir;
+// boylece sistem varsayilan rotasi dokunulmadan kalir.
+func setupWGPolicyRouting(iface string) bool {
+	ip4 := ifaceIPv4(iface)
+	if ip4 == nil {
+		fmt.Fprintln(os.Stderr, "uyari: WireGuard arayuzunde IPv4 bulunamadi, policy routing kurulamadi")
+		return false
+	}
+	ipBin, err := exec.LookPath("ip")
+	if err != nil {
+		ipBin = "ip"
+	}
+	// Eski kuralı temizle (idempotent)
+	for i := 0; i < 3; i++ {
+		if err := sudoCmd(ipBin, "rule", "delete", "from", ip4.String(), "table", wgPolicyTable).Run(); err != nil {
+			break
+		}
+	}
+	_ = sudoCmd(ipBin, "route", "flush", "table", wgPolicyTable).Run()
+	if err := sudoCmd(ipBin, "route", "replace", "default", "dev", iface, "table", wgPolicyTable).Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "uyari: WG policy route yazilamadi: %v\n", err)
+		return false
+	}
+	if err := sudoCmd(ipBin, "rule", "add", "from", ip4.String(), "table", wgPolicyTable).Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "uyari: WG policy rule eklenemedi: %v\n", err)
+		return false
+	}
+	fmt.Printf("Per-app WG policy routing: kaynak %s -> table %s (varsayilan rota degismedi)\n", ip4, wgPolicyTable)
+	return true
+}
+
 func ensureWGUpPerApp() (string, error) {
 	s := settings.Load()
 	profName := s.WG.SelectedProfile
@@ -1858,10 +2038,15 @@ func ensureWGUpPerApp() (string, error) {
 		return "", fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	iface := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
+	// Per-app mod: sistem varsayilan rotasi DEGISMEMELIDIR. Once hali alinir,
+	// WG kurulduktan sonra degistiyse geri konur (sistem geneli VPN olusmaz).
+	origVia, origDev, origOK := captureDefaultRoute()
 	if ipBin, err := exec.LookPath("ip"); err == nil {
 		if exec.Command(ipBin, "link", "show", "dev", iface).Run() == nil {
 			restoreMainDefaultRoute(iface)
+			ensurePerAppWGNotGlobal(iface)
 			restoreResolvConf()
+			setupWGPolicyRouting(iface)
 			if err := ensureRelay("wg", iface); err != nil {
 				return "", err
 			}
@@ -1874,6 +2059,16 @@ func ensureWGUpPerApp() (string, error) {
 	// Ilk paketi gonderip el sikismayi tetikle (takilma durumunda apply'i bekletme).
 	_, _ = exec.Command("ping", "-n", "-I", iface, "-c", "1", "-W", "3", "1.1.1.1").CombinedOutput()
 	restoreMainDefaultRoute(iface)
+	// Ana rota WG'ye kaymaya calistiyse geri al (per-app: sistem geneli VPN olmaz).
+	if origOK {
+		if _, dev, ok := captureDefaultRoute(); ok && dev == iface {
+			fmt.Println("Per-app mod: varsayilan rota WG'ye kaymaya calisti, geri aliniyor")
+			restoreDefaultRoute(origVia, origDev)
+		}
+	}
+	ensurePerAppWGNotGlobal(iface)
+	// Relay'in cikisi policy routing ile tunele yonlendirilir.
+	setupWGPolicyRouting(iface)
 	if err := ensureRelay("wg", iface); err != nil {
 		return "", err
 	}
@@ -1972,6 +2167,36 @@ func deleteWGPolicyRouting() {
 	}
 	for i := 0; i < 5; i++ {
 		if err := sudoCmd("ip", "route", "delete", "default", "table", "100").Run(); err != nil {
+			break
+		}
+	}
+	// Per-app WG policy routing (tablo 101) de temizlenir.
+	// DIKKAT: "ip rule show" cikti bicimi "lookup <tablo>" kullanir
+	// ("table <tablo>" degil). Her iki bicimi de kabul et.
+	ipBin, err := exec.LookPath("ip")
+	if err == nil {
+		if out, err := exec.Command(ipBin, "rule", "show").CombinedOutput(); err == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				fields := strings.Fields(line)
+				from := ""
+				hasTable := false
+				for i, f := range fields {
+					if f == "from" && i+1 < len(fields) {
+						from = fields[i+1]
+					}
+					if (f == "lookup" || f == "table") && i+1 < len(fields) && fields[i+1] == wgPolicyTable {
+						hasTable = true
+					}
+				}
+				if !hasTable || from == "" || from == "all" {
+					continue
+				}
+				_ = sudoCmd(ipBin, "rule", "delete", "from", from, "lookup", wgPolicyTable).Run()
+			}
+		}
+	}
+	for i := 0; i < 5; i++ {
+		if err := sudoCmd("ip", "route", "flush", "table", wgPolicyTable).Run(); err != nil {
 			break
 		}
 	}
@@ -2475,6 +2700,14 @@ func cmdRouting(args []string) int {
 	hRuleBlocked := len(blockedScopes) == 0 || blockedRulesPresent(blockedScopes)
 	hRuleI2P := len(i2pScopes) == 0 || !s.Firewall.KillSwitchI2P || perAppRulesPresent(i2pScopes, 4450)
 	hRuleWG := len(wgScopes) == 0 || !s.Firewall.KillSwitchWG || perAppRulesPresent(wgScopes, 4449)
+	// Relay gercekten ayakta mi? (kural var ama relay olmus olamaz; o zaman
+	// uygulama trafigi sessizce takilir -> rollback yapilir)
+	if hRuleWG && len(wgScopes) > 0 {
+		if !portOpenLocal("127.0.0.1:4449") {
+			fmt.Fprintln(os.Stderr, "uyari: WireGuard relay (127.0.0.1:4449) dinlemiyor")
+			hRuleWG = false
+		}
+	}
 	hRule := hRuleTor && hRuleBlocked && hRuleI2P && hRuleWG
 	fmt.Fprintf(os.Stderr, i18n.T("health_line")+"\n", hTor, hDns, hRule)
 	if hTor && hDns && hRule {
@@ -2669,18 +2902,44 @@ func cmdRun(args []string) int {
 		return '-'
 	}, scopeName)
 	var cmd *exec.Cmd
+	var scopePath string
 	if scopeName != "" {
-		if sr, err := exec.LookPath("systemd-run"); err == nil {
-			runArgs := []string{"--user", "--scope", "--unit=perde-app-" + scopeName, "--"}
-			runArgs = append(runArgs, rest...)
-			cmd = exec.Command(sr, runArgs...)
+		// ONEMLI: Gecici (transient) scope KULLANILMAZ. nft kurallari cgroup
+		// inode/id'sine baglanir ("socket cgroupv2 level N <id>"); transient
+		// scope her calistirmada yeni inode alir ve kural bayat kalir ->
+		// uygulama trafigi DNAT'e girmez (per-app VPN calismaz).
+		// ensureAppScope kalici scope'u (perde-app-<ad>.scope) acar ve
+		// nft ile ayni inode paylasilir.
+		sc, err := ensureAppScope(scopeName)
+		if err == nil {
+			scopePath = sc.Path
 		} else {
-			fmt.Fprintln(os.Stderr, "uyari: systemd-run yok, scope'suz calistiriliyor")
+			fmt.Fprintf(os.Stderr, "uyari: scope olusturulamadi (%v), scope'suz calistiriliyor\n", err)
 		}
 	}
-	if cmd == nil {
-		cmd = exec.Command(rest[0], rest[1:]...)
+	if scopePath != "" {
+		// Komutu scope'a TASIYARAK baslat: shell sarmalayici once kendi
+		// PID'sini cgroup'a yazar, sonra komutu exec eder. Boylece komut
+		// daha ilk ag paketinden once scope'un icindedir (DNAT kurali
+		// yakalayabilir). Sonradan tasima (post-start) ise yaristi yaratir.
+		script := `echo $$ > "/sys/fs/cgroup$1/cgroup.procs" 2>/dev/null || ` +
+			`sudo -n /usr/local/lib/perde/perde-helper migrate $$ "$1" 2>/dev/null || exit 97; ` +
+			`shift; exec "$@"`
+		args := []string{"-c", script, "perde-run", scopePath}
+		args = append(args, rest...)
+		cmd = exec.Command("sh", args...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 97 {
+				fmt.Fprintln(os.Stderr, "hata: komut scope'a tasiyamadi (cgroup yazma izni yok)")
+				return 1
+			}
+			fmt.Fprintf(os.Stderr, "komut basarisiz: %v\n", err)
+			return 1
+		}
+		return 0
 	}
+	cmd = exec.Command(rest[0], rest[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "komut basarisiz: %v\n", err)

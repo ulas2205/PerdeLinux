@@ -1,0 +1,18 @@
+[Unit]
+Description=Perde bilesenleri (kill switch'a gore secili kanallar)
+Documentation=https://github.com/ulas2205/Perde-Linux
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PERDE_USE_SCOPES=1
+# "enabled" = yalnizca kill switch'i ACIK olan kanallar baslatilir.
+# hicbir kanal acik degilse hicbir modul calismaz (sistem tamamen pasif kalir).
+ExecStart=/usr/local/lib/perde/bin/perde start enabled
+ExecStartPost=/bin/bash -c "/usr/local/lib/perde/bin/perde routing apply || true"
+ExecStop=/bin/bash -c "/usr/local/lib/perde/bin/perde stop all || true"
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Perde uygulama yonlendirme izleyicisi
+Documentation=https://github.com/ulas2205/Perde-Linux
+# NOT: perde.service'i "Wants" ile ZORLAMAZ - yalnizca "After" (sira).
+# Boylece izleyici, kanallar kapaliyken de calisir ama hicbir kanal baslatmaz.
+After=perde.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/perde/bin/perde watch
+
+[Install]
+WantedBy=default.target
