@@ -1973,11 +1973,34 @@ class PerdeWindow(Gtk.Window):
         self.killswitches[mod] = on
 
         def job():
-            if mod in ("tor", "dnscrypt"):
-                env = dict(os.environ)
-                env["PERDE_USE_SCOPES"] = "1"
-                subprocess.run([PERDE, "stop", "dnscrypt"], env=env, capture_output=True, timeout=60)
-                subprocess.run([PERDE, "start", "dnscrypt"], env=env, capture_output=True, timeout=120)
+            env = dict(os.environ)
+            env["PERDE_USE_SCOPES"] = "1"
+            # Her kanalin kendi kill switch'i vardir:
+            #   acik  -> kanal baslar
+            #   kapali-> kanal ANINDA durur ve ag artiklari temizlenir (duzme olmaz).
+            if on:
+                if mod == "tor":
+                    subprocess.run([PERDE, "start", "tor"], env=env, capture_output=True, timeout=180)
+                elif mod == "dnscrypt":
+                    subprocess.run([PERDE, "start", "dnscrypt"], env=env, capture_output=True, timeout=180)
+                elif mod == "i2p":
+                    subprocess.run([PERDE, "routing", "apply"], env=env, capture_output=True, timeout=300)
+                elif mod == "wg":
+                    subprocess.run([PERDE, "start", "wg"], env=env, capture_output=True, timeout=180)
+            else:
+                if mod == "tor":
+                    # Tor kapandi: surec durur. DNSCrypt acik kalsiyorsa Tor'suz
+                    # (dogrudan sifreli DNS) yeniden baslatilir.
+                    subprocess.run([PERDE, "stop", "tor"], env=env, capture_output=True, timeout=120)
+                    subprocess.run([PERDE, "stop", "dnscrypt"], env=env, capture_output=True, timeout=120)
+                    if load_killswitches().get("dnscrypt", False):
+                        subprocess.run([PERDE, "start", "dnscrypt"], env=env, capture_output=True, timeout=180)
+                elif mod == "dnscrypt":
+                    subprocess.run([PERDE, "stop", "dnscrypt"], env=env, capture_output=True, timeout=120)
+                elif mod == "i2p":
+                    subprocess.run([PERDE, "stop", "i2p"], env=env, capture_output=True, timeout=120)
+                elif mod == "wg":
+                    subprocess.run([PERDE, "stop", "wg"], env=env, capture_output=True, timeout=120)
             _rc, out = run_perde(["routing", "apply"], timeout=300)
             return out.splitlines()[-1] if out else t("routing_done")
 
@@ -2162,10 +2185,32 @@ class PerdeWindow(Gtk.Window):
                 self.msg_label.set_text(t("i2p_on_priority", app=app_id))
             else:
                 self.msg_label.set_text(t("i2p_off", app=app_id))
+
+            def job_i2p():
+                _rc, out = run_perde(["routing", "apply"], timeout=300)
+                return out.splitlines()[-1] if out else t("routing_done")
+
+            self._bg(job_i2p)
         elif cur[channel]:
             self.msg_label.set_text(t("wg_on_priority", app=app_id))
+
+            def job_wg():
+                # Per-app WG: yalnizca BU uygulama yonlendirilir.
+                # Sistem varsayilan rotasi DEGISTIRILMEZ (per-app modda
+                # sistem geneli VPN acilmaz).
+                _rc, out = run_perde(["routing", "apply"], timeout=300)
+                return out.splitlines()[-1] if out else t("routing_done")
+
+            self._bg(job_wg)
         else:
             self.msg_label.set_text(t("wg_off", app=app_id))
+
+            def job_wg_off():
+                # WG kapandi: uygulamanin tuneli aninda kalkar.
+                _rc, out = run_perde(["routing", "apply"], timeout=300)
+                return out.splitlines()[-1] if out else t("routing_done")
+
+            self._bg(job_wg_off)
 
     # ---- durum güncelleme ----
     def _on_blocked_ips_dialog(self, _btn=None):

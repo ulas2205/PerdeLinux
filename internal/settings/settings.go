@@ -147,7 +147,9 @@ func Default() Settings {
 			AppFilterMode: "all",
 		},
 		Firewall: FirewallSettings{
-			KillSwitch:      true,
+			// Varsayilan: hicbir kanal acik degil. Ilk kurulumda sistem tamamen
+			// pasif kalir; kullanici her kanali kendi kill switch'inden acar.
+			KillSwitch:      false,
 			KillSwitchTor:   false,
 			KillSwitchDNS:   false,
 			KillSwitchWG:    false,
@@ -163,9 +165,40 @@ func Default() Settings {
 			BypassLAN:       true,
 		},
 		General: GeneralSettings{
-			AutostartModules: []string{"dnscrypt"},
+			// Bos: ilk kurulumda hicbir modul otomatik baslamaz.
+			AutostartModules: []string{},
 		},
 	}
+}
+
+// ChannelEnabled, kanalin kendi kill switch'i acik mi bildirir.
+// Her kanalin ana anahtari kendisine aittir:
+//   tor -> kill_switch_tor, dnscrypt -> kill_switch_dns,
+//   wg  -> kill_switch_wg,  i2p    -> kill_switch_i2p
+// Kill switch kapaliyken kanal calismaz; aciliyorsa o kanal baslar.
+func (s Settings) ChannelEnabled(name string) bool {
+	switch name {
+	case "tor":
+		return s.Firewall.KillSwitchTor
+	case "dnscrypt":
+		return s.Firewall.KillSwitchDNS
+	case "wg":
+		return s.Firewall.KillSwitchWG
+	case "i2p":
+		return s.Firewall.KillSwitchI2P
+	}
+	return false
+}
+
+// EnabledChannels, kill switch'i acik olan kanallarin listesini dondurur.
+func (s Settings) EnabledChannels() []string {
+	var out []string
+	for _, n := range []string{"tor", "dnscrypt", "wg", "i2p"} {
+		if s.ChannelEnabled(n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // Path, kullanici ayar dosyasinin yolunu dondurur (~/.config/perde/settings.json).
